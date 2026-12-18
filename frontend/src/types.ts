@@ -1,0 +1,122 @@
+export interface WdlWhite {
+  win: number;
+  draw: number;
+  loss: number;
+}
+
+export interface EngineLine {
+  rank: number;
+  uci: string;
+  san: string;
+  cp_white: number;
+  mate_white: number | null;
+  win_pct_white: number;
+  draw_pct: number;
+  loss_pct_white: number;
+  pv_san?: string[];
+}
+
+export interface LiveEvalPayload {
+  fen: string;
+  turn: 'white' | 'black';
+  is_game_over?: boolean;
+  cp_white: number;
+  mate_white: number | null;
+  wdl_white: WdlWhite;
+  lines: EngineLine[];
+  pass?: 'fast' | 'deep';
+  error?: string;
+}
+
+export interface PlyAnalysis {
+  ply: number;
+  move_number: number;
+  color: 'white' | 'black';
+  san: string;
+  uci: string;
+  fen_before: string;
+  fen_after: string;
+  best_move_uci: string;
+  best_move_san: string;
+  eval_before_cp_white: number;
+  eval_after_cp_white: number;
+  cpl: number;
+  win_prob_before: number;
+  win_prob_after: number;
+  win_prob_loss: number;
+  wdl_after_white: [number, number, number];
+  is_top1: boolean;
+  is_top2: boolean;
+  is_top3: boolean;
+  eval_gap_top1_top2: number;
+  quality: 'Best' | 'Excellent' | 'Good' | 'Inaccuracy' | 'Mistake' | 'Blunder';
+  clock_seconds: number | null;
+  move_time_seconds: number | null;
+  top_lines: EngineLine[];
+}
+
+export interface ModelPrediction {
+  key: string;
+  name: string;
+  cheat_probability: number;
+  prediction: string;
+  flagged: boolean;
+}
+
+export interface PlayerVerdict {
+  loaded: boolean;
+  primary_model?: string;
+  primary_cheat_probability?: number;
+  ensemble_cheat_probability: number;
+  risk_level?: string;
+  predictions: ModelPrediction[];
+}
+
+export interface PlayerReport {
+  features?: Record<string, number | boolean | null>;
+  verdict?: PlayerVerdict;
+  error?: string;
+}
+
+export interface AnalyzePGNResponse {
+  headers: Record<string, string>;
+  total_plies: number;
+  plies: PlyAnalysis[];
+  white_report: PlayerReport;
+  black_report: PlayerReport;
+}
+
+export interface ModelMetricRow {
+  key: string;
+  name: string;
+  cv_best_f1: number;
+  accuracy: number;
+  precision: number;
+  recall: number;
+  f1_score: number;
+  f1_ci_95: [number, number];
+  roc_auc: number;
+  pr_auc: number;
+  train_seconds: number;
+  test_infer_ms: number;
+  best_params: Record<string, unknown>;
+  confusion_matrix: number[][];
+  slices: {
+    elo_brackets: Record<string, { count: number; accuracy: number; f1: number }>;
+    cheat_modes: Record<string, { count: number; detection_accuracy: number }>;
+  };
+}
+
+export interface EvaluationSummary {
+  dataset: {
+    total_samples: number;
+    train_samples: number;
+    test_samples: number;
+    human_samples: number;
+    cheat_samples: number;
+    features: string[];
+  };
+  models: ModelMetricRow[];
+  feature_importance: { feature: string; importance: number; method: string }[];
+  plots: string[];
+}

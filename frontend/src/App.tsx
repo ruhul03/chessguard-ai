@@ -1,0 +1,76 @@
+import { useState } from 'react';
+import { BarChart3, Cpu, ShieldCheck } from 'lucide-react';
+import { CheatingDetectorTab } from './components/CheatingDetectorTab';
+import { LiveBoardTab } from './components/LiveBoardTab';
+import { ModelComparisonTab } from './components/ModelComparisonTab';
+
+type TabKey = 'live' | 'detector' | 'benchmarks';
+
+export function App() {
+  const [activeTab, setActiveTab] = useState<TabKey>('live');
+
+  return (
+    <div className="min-h-screen bg-[#161512] text-stone-100 flex flex-col">
+      {/* Top Navigation */}
+      <header className="border-b border-stone-800 bg-[#1b1a17]/95 backdrop-blur sticky top-0 z-20">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 font-bold text-lg">
+              ♞
+            </div>
+            <div>
+              <h1 className="text-base sm:text-lg font-bold tracking-tight text-stone-100">
+                ChessGuard AI
+              </h1>
+              <p className="text-[11px] text-stone-400">
+                Engine Cheating Detection & Real-Time Win/Loss Analysis
+              </p>
+            </div>
+          </div>
+
+          <nav className="flex items-center gap-1.5 bg-[#141310] p-1 rounded-xl border border-stone-800">
+            <button
+              onClick={() => setActiveTab('live')}
+              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                activeTab === 'live'
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'text-stone-400 hover:text-stone-200'
+              }`}
+            >
+              <Cpu className="w-3.5 h-3.5" /> Live Board & Suggestions
+            </button>
+            <button
+              onClick={() => setActiveTab('detector')}
+              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                activeTab === 'detector'
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'text-stone-400 hover:text-stone-200'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" /> PGN Cheating Detector
+            </button>
+            <button
+              onClick={() => setActiveTab('benchmarks')}
+              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                activeTab === 'benchmarks'
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'text-stone-400 hover:text-stone-200'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" /> 6-Model Benchmarks
+            </button>
+          </nav>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+        {activeTab === 'live' && <LiveBoardTab />}
+        {activeTab === 'detector' && <CheatingDetectorTab />}
+        {activeTab === 'benchmarks' && <ModelComparisonTab />}
+      </main>
+    </div>
+  );
+}
+
+export default App;

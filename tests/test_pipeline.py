@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+import chess
+from fastapi.testclient import TestClient
+
+from src.api.main import app
+from src.engine.stockfish_analyzer import StockfishAnalyzer
+from src.features.extractor import FEATURE_COLUMNS, extract_player_features
+
+OPERA_GAME_PGN = """[Event "Paris"]
+[Site "Paris FRA"]
+[White "Morphy, Paul"]
+[Black "Duke Karl / Count Isouard"]
+[WhiteElo "2400"]
+[BlackElo "1700"]
+[Result "1-0"]
+
+1. e4 e5 2. Nf3 d6 3. d4 Bg4 4. dxe5 Bxf3 5. Qxf3 dxe5 6. Bc4 Nf6
+7. Qb3 Qe7 8. Nc3 c6 9. Bg5 b5 10. Nxb5 cxb5 11. Bxb5+ Nbd7 12. O-O-O Rd8
+13. Rxd7 Rxd7 14. Rd1 Qe6 15. Bxd7+ Nxd7 16. Qb8+ Nxb8 17. Rd8# 1-0
+"""
+
+
+def test_stockfish_evaluate_fen() -> None:
+    with StockfishAnalyzer(threads=1, hash_mb=32) as sf:
+        res = sf.evaluate_fen(chess.STARTING_FEN, time_limit=0.05, multipv=3)
+    assert res["turn"] == "white"
+    assert len(res["lines"]) == 3
+    wdl = res["wdl_white"]
+    total = wdl["win"] + wdl["draw"] + wdl["loss"]
+    assert 99.0 <= total <= 101.0
+
+
+def test_analyze_pgn_and_extract_features() -> None:
+    with StockfishAnalyzer(threads=1, hash_mb=32) as sf:
+        analysis = sf.analyze_pgn(OPERA_GAME_PGN, time_per_ply=0.06, multipv=3)
+    assert analysis["total_plies"] == 33
+    feats_w = extract_player_features(analysis, color="white")
+    feats_b = extract_player_features(analysis, color="black")
+    for col in FEATURE_COLUMNS:
+        assert col in feats_w
+        assert col in feats_b
+    assert feats_w["acpl"] < feats_b["acpl"]
+
+
+def test_api_endpoints_and_websocket() -> None:
+    client = TestClient(app)
+
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    assert health.json()["stockfish_available"] is True
+
+    fen_res = client.post(
+        "/api/evaluate-fen",
+        json={"fen": chess.STARTING_FEN, "time_limit": 0.05, "multipv": 3},
+    )
+    assert fen_res.status_code == 200
+    assert len(fen_res.json()["lines"]) == 3
+
+    bot_res = client.post(
+        "/api/play-bot-move",
+        json={"fen": chess.STARTING_FEN, "elo": 1500, "time_limit": 0.06},
+    )
+    assert bot_res.status_code == 200
+    assert bot_res.json()["move"]["uci"]
+
+    pgn_res = client.post(
+        "/api/analyze-pgn",
+        json={"pgn": OPERA_GAME_PGN, "time_per_ply": 0.02},
+    )
+    assert pgn_res.status_code == 200
+    body = pgn_res.json()
+    assert body["total_plies"] == 33
+    assert "white_report" in body and "black_report" in body
+
+    with client.websocket_connect("/ws/live-analysis") as ws:
+        ws.send_json({"fen": chess.STARTING_FEN, "multipv": 3, "time_limit": 0.05})
+        msg = ws.receive_json()
+        assert "wdl_white" in msg
+        assert len(msg["lines"]) == 3

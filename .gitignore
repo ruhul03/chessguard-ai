@@ -1,0 +1,25 @@
+# Python virtual environments and cache
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+.coverage
+htmlcov/
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Stockfish binary / local engines (install into engines/stockfish/ locally)
+engines/
+
+# Environment & OS files
+.env
+.DS_Store
+Thumbs.db

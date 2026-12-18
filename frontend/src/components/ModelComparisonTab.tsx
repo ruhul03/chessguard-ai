@@ -1,0 +1,219 @@
+import React, { useEffect, useState } from 'react';
+import { BarChart3, RefreshCw } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import type { EvaluationSummary } from '../types';
+
+export const ModelComparisonTab: React.FC = () => {
+  const [summary, setSummary] = useState<EvaluationSummary | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadMetrics = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const resp = await fetch('/api/model-metrics');
+      if (!resp.ok) {
+        const err = await resp.json();
+        throw new Error(err.detail || 'Evaluation summary not ready');
+      }
+      setSummary(await resp.json());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to load metrics');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadMetrics();
+  }, []);
+
+  if (loading) {
+    return (
+      <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-8 text-center text-sm text-stone-400">
+        Loading ML evaluation benchmarks...
+      </div>
+    );
+  }
+
+  if (error || !summary) {
+    return (
+      <div className="rounded-xl bg-[#211f1c] border border-amber-500/40 p-6 text-center space-y-3">
+        <p className="text-sm text-amber-300">{error}</p>
+        <button
+          onClick={loadMetrics}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-stone-800 hover:bg-stone-700 text-xs font-medium cursor-pointer"
+        >
+          <RefreshCw className="w-3.5 h-3.5" /> Retry
+        </button>
+      </div>
+    );
+  }
+
+  const chartData = summary.models.map((m) => ({
+    name: m.name,
+    Accuracy: Number((m.accuracy * 100).toFixed(1)),
+    Precision: Number((m.precision * 100).toFixed(1)),
+    Recall: Number((m.recall * 100).toFixed(1)),
+    F1: Number((m.f1_score * 100).toFixed(1)),
+  }));
+
+  const bestModel = [...summary.models].sort((a, b) => b.f1_score - a.f1_score)[0];
+
+  return (
+    <div className="space-y-6">
+      {/* Dataset Overview */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        {[
+          { label: 'Total Samples', value: summary.dataset.total_samples },
+          { label: 'Train Split (80%)', value: summary.dataset.train_samples },
+          { label: 'Test Split (20%)', value: summary.dataset.test_samples },
+          { label: 'Human Games', value: summary.dataset.human_samples },
+          { label: 'Engine-Assisted', value: summary.dataset.cheat_samples },
+        ].map((card) => (
+          <div
+            key={card.label}
+            className="rounded-xl bg-[#211f1c] border border-stone-800 p-3.5 text-center"
+          >
+            <div className="text-[11px] text-stone-400">{card.label}</div>
+            <div className="text-xl font-bold text-stone-100 mt-0.5">{card.value}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Metrics Table */}
+      <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 overflow-x-auto">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <BarChart3 className="w-4 h-4 text-emerald-400" />
+            <h3 className="text-sm font-bold text-stone-100">
+              6-Model Classification Benchmark (Test Set)
+            </h3>
+          </div>
+          {bestModel && (
+            <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+              Top F1: {bestModel.name} ({(bestModel.f1_score * 100).toFixed(2)}%)
+            </span>
+          )}
+        </div>
+
+        <table className="w-full text-xs text-left">
+          <thead className="text-stone-400 border-b border-stone-800">
+            <tr>
+              <th className="py-2 pr-3">Model</th>
+              <th className="py-2 px-2">Accuracy</th>
+              <th className="py-2 px-2">Precision</th>
+              <th className="py-2 px-2">Recall</th>
+              <th className="py-2 px-2">F1-Score (95% CI)</th>
+              <th className="py-2 px-2">ROC-AUC</th>
+              <th className="py-2 px-2">Infer (ms)</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-stone-800/70">
+            {summary.models.map((m) => (
+              <tr key={m.key} className="hover:bg-stone-800/40">
+                <td className="py-2.5 pr-3 font-semibold text-stone-100">{m.name}</td>
+                <td className="py-2.5 px-2">{(m.accuracy * 100).toFixed(2)}%</td>
+                <td className="py-2.5 px-2">{(m.precision * 100).toFixed(2)}%</td>
+                <td className="py-2.5 px-2">{(m.recall * 100).toFixed(2)}%</td>
+                <td className="py-2.5 px-2 font-semibold text-emerald-300">
+                  {(m.f1_score * 100).toFixed(2)}%{' '}
+                  <span className="text-[10px] font-normal text-stone-400">
+                    [{(m.f1_ci_95[0] * 100).toFixed(1)}–{(m.f1_ci_95[1] * 100).toFixed(1)}]
+                  </span>
+                </td>
+                <td className="py-2.5 px-2">{m.roc_auc.toFixed(4)}</td>
+                <td className="py-2.5 px-2 text-stone-400">{m.test_infer_ms.toFixed(1)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Interactive Recharts Comparison + Top Features */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-7 rounded-xl bg-[#211f1c] border border-stone-800 p-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400 mb-3">
+            Accuracy, Precision, Recall & F1 Comparison (%)
+          </h3>
+          <div className="h-72 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={chartData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#2e2b27" />
+                <XAxis dataKey="name" stroke="#a8a29e" tick={{ fontSize: 10 }} />
+                <YAxis domain={[50, 100]} stroke="#a8a29e" tick={{ fontSize: 10 }} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#1c1a17',
+                    borderColor: '#44403c',
+                    fontSize: '12px',
+                  }}
+                />
+                <Legend wrapperStyle={{ fontSize: '11px' }} />
+                <Bar dataKey="Accuracy" fill="#38bdf8" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="Precision" fill="#10b981" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="Recall" fill="#f59e0b" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="F1" fill="#a855f7" radius={[3, 3, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 rounded-xl bg-[#211f1c] border border-stone-800 p-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400 mb-3">
+            Top Feature Importances (XGBoost SHAP)
+          </h3>
+          <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+            {summary.feature_importance.slice(0, 10).map((fi) => {
+              const maxVal = summary.feature_importance[0]?.importance || 1;
+              const pct = (fi.importance / maxVal) * 100;
+              return (
+                <div key={fi.feature} className="text-xs">
+                  <div className="flex justify-between mb-0.5">
+                    <span className="font-mono text-stone-200">{fi.feature}</span>
+                    <span className="text-stone-400">{fi.importance.toFixed(4)}</span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-stone-800">
+                    <div
+                      className="h-full rounded-full bg-emerald-500"
+                      style={{ width: `${Math.max(4, pct)}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Report Plots Gallery */}
+      {summary.plots.length > 0 && (
+        <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400 mb-3">
+            Generated Lab Report Figures (ROC, Confusion Matrices, Decision Tree, SHAP)
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {summary.plots.map((src) => (
+              <div
+                key={src}
+                className="rounded-lg overflow-hidden border border-stone-800 bg-[#161512] p-2"
+              >
+                <img src={src} alt={src} className="w-full h-auto rounded" loading="lazy" />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
