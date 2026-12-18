@@ -140,6 +140,44 @@ export const ModelComparisonTab: React.FC = () => {
         </table>
       </div>
 
+      {/* Slice-Based Error Analysis */}
+      <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 overflow-x-auto">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400 mb-3">
+          Slice-Based Accuracy Analysis (Elo Brackets & Cheating Intensity)
+        </h3>
+        <table className="w-full text-xs text-left">
+          <thead className="text-stone-400 border-b border-stone-800">
+            <tr>
+              <th className="py-2 pr-3">Model</th>
+              <th className="py-2 px-2">Elo &lt;1400</th>
+              <th className="py-2 px-2">Elo 1400–1800</th>
+              <th className="py-2 px-2">Elo 1800+</th>
+              <th className="py-2 px-2">Human (Specificity)</th>
+              <th className="py-2 px-2">Full Engine</th>
+              <th className="py-2 px-2">Selective Engine</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-stone-800/70">
+            {summary.models.map((m) => {
+              const e = m.slices?.elo_brackets ?? {};
+              const c = m.slices?.cheat_modes ?? {};
+              const fmt = (val?: number) => (val !== undefined ? `${(val * 100).toFixed(1)}%` : '—');
+              return (
+                <tr key={m.key} className="hover:bg-stone-800/40">
+                  <td className="py-2 pr-3 font-semibold text-stone-100">{m.name}</td>
+                  <td className="py-2 px-2">{fmt(e['<1400']?.accuracy)}</td>
+                  <td className="py-2 px-2">{fmt(e['1400-1800']?.accuracy)}</td>
+                  <td className="py-2 px-2">{fmt(e['1800+']?.accuracy)}</td>
+                  <td className="py-2 px-2 text-emerald-300">{fmt(c['human']?.detection_accuracy)}</td>
+                  <td className="py-2 px-2 text-sky-300">{fmt(c['full']?.detection_accuracy)}</td>
+                  <td className="py-2 px-2 text-amber-300">{fmt(c['selective']?.detection_accuracy)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
       {/* Interactive Recharts Comparison + Top Features */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-7 rounded-xl bg-[#211f1c] border border-stone-800 p-4">

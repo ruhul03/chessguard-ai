@@ -66,12 +66,18 @@ def test_api_endpoints_and_websocket() -> None:
 
     pgn_res = client.post(
         "/api/analyze-pgn",
-        json={"pgn": OPERA_GAME_PGN, "time_per_ply": 0.02},
+        json={"pgn": OPERA_GAME_PGN, "time_per_ply": 0.04},
     )
     assert pgn_res.status_code == 200
     body = pgn_res.json()
     assert body["total_plies"] == 33
     assert "white_report" in body and "black_report" in body
+    assert body["white_report"]["verdict"]["loaded"] is True
+    assert len(body["white_report"]["verdict"]["predictions"]) == 6
+
+    metrics_res = client.get("/api/model-metrics")
+    assert metrics_res.status_code == 200
+    assert len(metrics_res.json()["models"]) == 6
 
     with client.websocket_connect("/ws/live-analysis") as ws:
         ws.send_json({"fen": chess.STARTING_FEN, "multipv": 3, "time_limit": 0.05})

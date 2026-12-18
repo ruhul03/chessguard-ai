@@ -1,0 +1,557 @@
+{
+  "dataset": {
+    "total_samples": 500,
+    "train_samples": 400,
+    "test_samples": 100,
+    "human_samples": 250,
+    "cheat_samples": 250,
+    "features": [
+      "player_elo",
+      "num_eval_plies",
+      "acpl",
+      "median_cpl",
+      "cpl_std",
+      "cpl_iqr",
+      "max_cpl",
+      "zero_cpl_rate",
+      "top1_match_rate",
+      "top2_match_rate",
+      "top3_match_rate",
+      "blunder_rate",
+      "mistake_rate",
+      "inaccuracy_rate",
+      "mean_win_prob_loss",
+      "critical_top1_rate",
+      "critical_acpl",
+      "defensive_acpl",
+      "opening_acpl",
+      "middlegame_acpl",
+      "endgame_acpl",
+      "phase_acpl_drop",
+      "max_top1_streak",
+      "elo_expected_acpl",
+      "acpl_vs_elo_residual"
+    ]
+  },
+  "models": [
+    {
+      "key": "logistic_regression",
+      "name": "Logistic Regression",
+      "cv_best_f1": 0.9159,
+      "accuracy": 0.93,
+      "precision": 0.9149,
+      "recall": 0.9348,
+      "f1_score": 0.9247,
+      "f1_ci_95": [
+        0.8667,
+        0.97
+      ],
+      "roc_auc": 0.9706,
+      "pr_auc": 0.9638,
+      "train_seconds": 17.01,
+      "test_infer_ms": 18.86,
+      "best_params": {
+        "C": 0.1,
+        "class_weight": null
+      },
+      "confusion_matrix": [
+        [
+          50,
+          4
+        ],
+        [
+          3,
+          43
+        ]
+      ],
+      "slices": {
+        "elo_brackets": {
+          "<1400": {
+            "count": 43,
+            "accuracy": 0.9767,
+            "f1": 0.9756
+          },
+          "1400-1800": {
+            "count": 41,
+            "accuracy": 0.9024,
+            "f1": 0.8667
+          },
+          "1800+": {
+            "count": 16,
+            "accuracy": 0.875,
+            "f1": 0.9091
+          }
+        },
+        "cheat_modes": {
+          "human": {
+            "count": 54,
+            "detection_accuracy": 0.9259
+          },
+          "full": {
+            "count": 25,
+            "detection_accuracy": 1.0
+          },
+          "selective": {
+            "count": 21,
+            "detection_accuracy": 0.8571
+          }
+        }
+      }
+    },
+    {
+      "key": "decision_tree",
+      "name": "Decision Tree",
+      "cv_best_f1": 0.8997,
+      "accuracy": 0.88,
+      "precision": 0.8696,
+      "recall": 0.8696,
+      "f1_score": 0.8696,
+      "f1_ci_95": [
+        0.7909,
+        0.9327
+      ],
+      "roc_auc": 0.9533,
+      "pr_auc": 0.936,
+      "train_seconds": 2.25,
+      "test_infer_ms": 8.19,
+      "best_params": {
+        "criterion": "entropy",
+        "max_depth": 4,
+        "min_samples_leaf": 10
+      },
+      "confusion_matrix": [
+        [
+          48,
+          6
+        ],
+        [
+          6,
+          40
+        ]
+      ],
+      "slices": {
+        "elo_brackets": {
+          "<1400": {
+            "count": 43,
+            "accuracy": 0.9535,
+            "f1": 0.9524
+          },
+          "1400-1800": {
+            "count": 41,
+            "accuracy": 0.8537,
+            "f1": 0.7857
+          },
+          "1800+": {
+            "count": 16,
+            "accuracy": 0.75,
+            "f1": 0.8182
+          }
+        },
+        "cheat_modes": {
+          "human": {
+            "count": 54,
+            "detection_accuracy": 0.8889
+          },
+          "full": {
+            "count": 25,
+            "detection_accuracy": 0.92
+          },
+          "selective": {
+            "count": 21,
+            "detection_accuracy": 0.8095
+          }
+        }
+      }
+    },
+    {
+      "key": "random_forest",
+      "name": "Random Forest",
+      "cv_best_f1": 0.9072,
+      "accuracy": 0.91,
+      "precision": 0.8936,
+      "recall": 0.913,
+      "f1_score": 0.9032,
+      "f1_ci_95": [
+        0.8324,
+        0.9579
+      ],
+      "roc_auc": 0.9746,
+      "pr_auc": 0.9697,
+      "train_seconds": 22.99,
+      "test_infer_ms": 262.69,
+      "best_params": {
+        "max_depth": 10,
+        "min_samples_leaf": 2,
+        "n_estimators": 300
+      },
+      "confusion_matrix": [
+        [
+          49,
+          5
+        ],
+        [
+          4,
+          42
+        ]
+      ],
+      "slices": {
+        "elo_brackets": {
+          "<1400": {
+            "count": 43,
+            "accuracy": 0.9767,
+            "f1": 0.9756
+          },
+          "1400-1800": {
+            "count": 41,
+            "accuracy": 0.9024,
+            "f1": 0.8667
+          },
+          "1800+": {
+            "count": 16,
+            "accuracy": 0.75,
+            "f1": 0.8182
+          }
+        },
+        "cheat_modes": {
+          "human": {
+            "count": 54,
+            "detection_accuracy": 0.9074
+          },
+          "full": {
+            "count": 25,
+            "detection_accuracy": 1.0
+          },
+          "selective": {
+            "count": 21,
+            "detection_accuracy": 0.8095
+          }
+        }
+      }
+    },
+    {
+      "key": "svm_rbf",
+      "name": "SVM (RBF)",
+      "cv_best_f1": 0.912,
+      "accuracy": 0.87,
+      "precision": 0.8511,
+      "recall": 0.8696,
+      "f1_score": 0.8602,
+      "f1_ci_95": [
+        0.771,
+        0.9286
+      ],
+      "roc_auc": 0.9634,
+      "pr_auc": 0.9591,
+      "train_seconds": 1.07,
+      "test_infer_ms": 15.71,
+      "best_params": {
+        "C": 1.0,
+        "gamma": "scale"
+      },
+      "confusion_matrix": [
+        [
+          47,
+          7
+        ],
+        [
+          6,
+          40
+        ]
+      ],
+      "slices": {
+        "elo_brackets": {
+          "<1400": {
+            "count": 43,
+            "accuracy": 0.9302,
+            "f1": 0.9268
+          },
+          "1400-1800": {
+            "count": 41,
+            "accuracy": 0.8537,
+            "f1": 0.8
+          },
+          "1800+": {
+            "count": 16,
+            "accuracy": 0.75,
+            "f1": 0.8182
+          }
+        },
+        "cheat_modes": {
+          "human": {
+            "count": 54,
+            "detection_accuracy": 0.8704
+          },
+          "full": {
+            "count": 25,
+            "detection_accuracy": 0.96
+          },
+          "selective": {
+            "count": 21,
+            "detection_accuracy": 0.7619
+          }
+        }
+      }
+    },
+    {
+      "key": "gradient_boosting",
+      "name": "Gradient Boosting",
+      "cv_best_f1": 0.9043,
+      "accuracy": 0.92,
+      "precision": 0.88,
+      "recall": 0.9565,
+      "f1_score": 0.9167,
+      "f1_ci_95": [
+        0.8478,
+        0.9674
+      ],
+      "roc_auc": 0.9791,
+      "pr_auc": 0.9767,
+      "train_seconds": 23.05,
+      "test_infer_ms": 13.99,
+      "best_params": {
+        "learning_rate": 0.05,
+        "max_depth": 3,
+        "n_estimators": 200,
+        "subsample": 1.0
+      },
+      "confusion_matrix": [
+        [
+          48,
+          6
+        ],
+        [
+          2,
+          44
+        ]
+      ],
+      "slices": {
+        "elo_brackets": {
+          "<1400": {
+            "count": 43,
+            "accuracy": 0.9302,
+            "f1": 0.9302
+          },
+          "1400-1800": {
+            "count": 41,
+            "accuracy": 0.9512,
+            "f1": 0.9333
+          },
+          "1800+": {
+            "count": 16,
+            "accuracy": 0.8125,
+            "f1": 0.8696
+          }
+        },
+        "cheat_modes": {
+          "human": {
+            "count": 54,
+            "detection_accuracy": 0.8889
+          },
+          "full": {
+            "count": 25,
+            "detection_accuracy": 1.0
+          },
+          "selective": {
+            "count": 21,
+            "detection_accuracy": 0.9048
+          }
+        }
+      }
+    },
+    {
+      "key": "xgboost",
+      "name": "XGBoost",
+      "cv_best_f1": 0.9117,
+      "accuracy": 0.92,
+      "precision": 0.913,
+      "recall": 0.913,
+      "f1_score": 0.913,
+      "f1_ci_95": [
+        0.85,
+        0.963
+      ],
+      "roc_auc": 0.9819,
+      "pr_auc": 0.9811,
+      "train_seconds": 34.45,
+      "test_infer_ms": 10.23,
+      "best_params": {
+        "colsample_bytree": 0.8,
+        "learning_rate": 0.1,
+        "max_depth": 3,
+        "n_estimators": 150,
+        "reg_lambda": 5.0,
+        "subsample": 0.8
+      },
+      "confusion_matrix": [
+        [
+          50,
+          4
+        ],
+        [
+          4,
+          42
+        ]
+      ],
+      "slices": {
+        "elo_brackets": {
+          "<1400": {
+            "count": 43,
+            "accuracy": 0.9767,
+            "f1": 0.9756
+          },
+          "1400-1800": {
+            "count": 41,
+            "accuracy": 0.9268,
+            "f1": 0.8966
+          },
+          "1800+": {
+            "count": 16,
+            "accuracy": 0.75,
+            "f1": 0.8182
+          }
+        },
+        "cheat_modes": {
+          "human": {
+            "count": 54,
+            "detection_accuracy": 0.9259
+          },
+          "full": {
+            "count": 25,
+            "detection_accuracy": 1.0
+          },
+          "selective": {
+            "count": 21,
+            "detection_accuracy": 0.8095
+          }
+        }
+      }
+    }
+  ],
+  "feature_importance": [
+    {
+      "feature": "mean_win_prob_loss",
+      "importance": 1.58836,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "top3_match_rate",
+      "importance": 1.19079,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "top2_match_rate",
+      "importance": 0.54256,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "num_eval_plies",
+      "importance": 0.42356,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "player_elo",
+      "importance": 0.29034,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "zero_cpl_rate",
+      "importance": 0.2842,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "acpl_vs_elo_residual",
+      "importance": 0.27476,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "max_top1_streak",
+      "importance": 0.22023,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "top1_match_rate",
+      "importance": 0.20175,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "cpl_iqr",
+      "importance": 0.15286,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "critical_top1_rate",
+      "importance": 0.14528,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "opening_acpl",
+      "importance": 0.13108,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "acpl",
+      "importance": 0.12653,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "inaccuracy_rate",
+      "importance": 0.12038,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "middlegame_acpl",
+      "importance": 0.10613,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "mistake_rate",
+      "importance": 0.10563,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "critical_acpl",
+      "importance": 0.10292,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "endgame_acpl",
+      "importance": 0.09803,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "cpl_std",
+      "importance": 0.08207,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "max_cpl",
+      "importance": 0.08167,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "median_cpl",
+      "importance": 0.07086,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "elo_expected_acpl",
+      "importance": 0.07005,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "phase_acpl_drop",
+      "importance": 0.04718,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "defensive_acpl",
+      "importance": 0.04092,
+      "method": "shap_tree_explainer"
+    },
+    {
+      "feature": "blunder_rate",
+      "importance": 0.02915,
+      "method": "shap_tree_explainer"
+    }
+  ]
+}
