@@ -186,6 +186,7 @@ def train_and_evaluate(dataset_csv: Path | None = None) -> dict[str, Any]:
     df_test = df.iloc[test_idx].copy()
 
     cv = StratifiedGroupKFold(n_splits=5)
+    cv_splits = list(cv.split(X_train, y_train, groups_train))
     specs = _build_model_specs()
 
     results: list[dict[str, Any]] = []
@@ -203,7 +204,7 @@ def train_and_evaluate(dataset_csv: Path | None = None) -> dict[str, Any]:
             estimator=spec["pipeline"],
             param_grid=spec["param_grid"],
             scoring="f1",
-            cv=cv.split(X_train, y_train, groups_train),
+            cv=cv_splits,
             n_jobs=-1,
             refit=True,
         )
