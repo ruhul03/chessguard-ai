@@ -1,6 +1,6 @@
 # ChessGuard AI — Chess Engine Cheating Detection & Real-Time Analysis
 
-An AI Lab (Category B: Machine Learning) project that detects Stockfish-assisted cheating from chess game PGNs using **6 ML classification models** (**Logistic Regression, Decision Tree, Random Forest, SVM, Gradient Boosting, and XGBoost**) paired with a **Chess.com-style React + FastAPI web interface** featuring real-time Stockfish move arrows and Win/Draw/Loss evaluation.
+An AI Lab (Category : Machine Learning) project that detects Stockfish-assisted cheating from chess game PGNs using **6 ML classification models** (**Logistic Regression, Decision Tree, Random Forest, SVM, Gradient Boosting, and XGBoost**) paired with a **Chess.com-style React + FastAPI web interface** featuring real-time Stockfish move arrows and Win/Draw/Loss evaluation.
 
 ## Project Structure
 - `src/engine/stockfish_analyzer.py`: Stockfish 19 UCI wrapper (`MultiPV=3`, `UCI_ShowWDL=true`, CPL, Win% loss, Chess.com-style move quality labels).
