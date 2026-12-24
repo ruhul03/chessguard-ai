@@ -10,12 +10,15 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  ExternalLink,
   FileUp,
   FlipVertical,
+  Layers,
   Link2,
   Search,
   ShieldAlert,
   Sparkles,
+  Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -31,9 +34,15 @@ import {
   YAxis,
 } from 'recharts';
 import { EvalBar } from './EvalBar';
-import type { AnalyzePGNResponse, PlayerReport, PlyAnalysis } from '../types';
+import type {
+  AnalyzePGNResponse,
+  BatchAuditResponse,
+  PlayerReport,
+  PlyAnalysis,
+} from '../types';
 import {
   computeMaterialAndCaptures,
+  findCheckedKingSquare,
   playChessSound,
   QUALITY_BADGE_STYLES,
 } from '../utils/chessHelpers';
@@ -97,7 +106,14 @@ const PlayerVerdictCard: React.FC<{
       </div>
 
       {/* Key Chess Forensics Metrics */}
-      <div className="grid grid-cols-3 gap-2 mb-3 text-center">
+      <div className="grid grid-cols-4 gap-2 mb-3 text-center">
+        <div className="bg-[#181714] rounded-lg p-2 border border-stone-800">
+          <div className="text-[10px] text-stone-400">Accuracy</div>
+          <div className="text-sm font-bold text-emerald-300">
+            {report.quality_summary ? `${report.quality_summary.accuracy_pct}%` : '—'}
+          </div>
+          <div className="text-[10px] text-stone-500">CAPS</div>
+        </div>
         <div className="bg-[#181714] rounded-lg p-2 border border-stone-800">
           <div className="text-[10px] text-stone-400">ACPL</div>
           <div className="text-sm font-bold text-stone-100">
@@ -108,7 +124,7 @@ const PlayerVerdictCard: React.FC<{
           </div>
         </div>
         <div className="bg-[#181714] rounded-lg p-2 border border-stone-800">
-          <div className="text-[10px] text-stone-400">Top-1 Match</div>
+          <div className="text-[10px] text-stone-400">Top-1</div>
           <div className="text-sm font-bold text-stone-100">
             {(Number(feats.top1_match_rate ?? 0) * 100).toFixed(1)}%
           </div>
@@ -117,15 +133,35 @@ const PlayerVerdictCard: React.FC<{
           </div>
         </div>
         <div className="bg-[#181714] rounded-lg p-2 border border-stone-800">
-          <div className="text-[10px] text-stone-400">Top-1 Streak</div>
+          <div className="text-[10px] text-stone-400">Streak</div>
           <div className="text-sm font-bold text-stone-100">
             {String(feats.max_top1_streak ?? 0)}
           </div>
           <div className="text-[10px] text-stone-500">
-            Blunder: {(Number(feats.blunder_rate ?? 0) * 100).toFixed(1)}%
+            Blnd: {(Number(feats.blunder_rate ?? 0) * 100).toFixed(1)}%
           </div>
         </div>
       </div>
+
+      {/* Move Quality Breakdown Pills */}
+      {report.quality_summary && (
+        <div className="mb-3 flex flex-wrap gap-1.5 text-[10px]">
+          {(
+            [
+              ['Best', 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10'],
+              ['Excellent', 'text-green-300 border-green-500/30 bg-green-500/10'],
+              ['Good', 'text-lime-300 border-lime-500/30 bg-lime-500/10'],
+              ['Inaccuracy', 'text-yellow-300 border-yellow-500/30 bg-yellow-500/10'],
+              ['Mistake', 'text-orange-300 border-orange-500/30 bg-orange-500/10'],
+              ['Blunder', 'text-red-300 border-red-500/30 bg-red-500/10'],
+            ] as const
+          ).map(([label, cls]) => (
+            <span key={label} className={`px-1.5 py-0.5 rounded border ${cls}`}>
+              {label}: <strong>{report.quality_summary?.counts[label] ?? 0}</strong>
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* Monte Carlo & Unsupervised K-Means Diagnostics */}
       {(verdict?.monte_carlo?.available || verdict?.kmeans_cluster !== null) && (
@@ -205,16 +241,20 @@ const PlayerVerdictCard: React.FC<{
   );
 };
 
-export const CheatingDetectorTab: React.FC<{ externalPgn?: string | null }> = ({
-  externalPgn,
-}) => {
+export const CheatingDetectorTab: React.FC<{
+  externalPgn?: string | null;
+  onOpenInLiveBoard?: (fen: string) => void;
+}> = ({ externalPgn, onOpenInLiveBoard }) => {
+  const [auditMode, setAuditMode] = useState<'single' | 'batch'>('single');
   const [pgnText, setPgnText] = useState<string>('');
+  const [targetPlayer, setTargetPlayer] = useState<string>('');
   const [lichessUrl, setLichessUrl] = useState<string>('');
   const [fetchingLichess, setFetchingLichess] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [progress, setProgress] = useState<{ ply: number; total: number; san: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AnalyzePGNResponse | null>(null);
+  const [batchResult, setBatchResult] = useState<BatchAuditResponse | null>(null);
   const [selectedPlyIdx, setSelectedPlyIdx] = useState<number>(0);
   const [orientation, setOrientation] = useState<'white' | 'black'>('white');
   const [chartMode, setChartMode] = useState<'win' | 'cpl'>('win');
@@ -285,7 +325,40 @@ export const CheatingDetectorTab: React.FC<{ externalPgn?: string | null }> = ({
     setSelectedPlyIdx(0);
   };
 
+  const runBatchAudit = async () => {
+    if (!pgnText.trim()) {
+      setError('Please paste or upload a multi-game .pgn file first.');
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    setBatchResult(null);
+    try {
+      const resp = await fetch('/api/analyze-batch-pgn', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pgn_batch: pgnText,
+          target_player: targetPlayer.trim() || null,
+          time_per_ply: 0.03,
+          max_games: 8,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || 'Batch audit failed');
+      setBatchResult(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Batch audit failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const analyzeGame = async () => {
+    if (auditMode === 'batch') {
+      await runBatchAudit();
+      return;
+    }
     if (!pgnText.trim()) {
       setError('Please paste a PGN, import a Lichess URL, or load a sample game first.');
       return;
@@ -293,6 +366,7 @@ export const CheatingDetectorTab: React.FC<{ externalPgn?: string | null }> = ({
     setLoading(true);
     setProgress(null);
     setError(null);
+    setBatchResult(null);
 
     try {
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -403,12 +477,21 @@ export const CheatingDetectorTab: React.FC<{ externalPgn?: string | null }> = ({
   }, [currentPly]);
 
   const squareStyles = useMemo(() => {
-    if (!currentPly || currentPly.uci.length < 4) return {};
-    return {
-      [currentPly.uci.slice(0, 2)]: { backgroundColor: 'rgba(255, 255, 0, 0.22)' },
-      [currentPly.uci.slice(2, 4)]: { backgroundColor: 'rgba(255, 255, 0, 0.34)' },
-    };
-  }, [currentPly]);
+    const styles: Record<string, React.CSSProperties> = {};
+    if (currentPly && currentPly.uci.length >= 4) {
+      styles[currentPly.uci.slice(0, 2)] = { backgroundColor: 'rgba(255, 255, 0, 0.22)' };
+      styles[currentPly.uci.slice(2, 4)] = { backgroundColor: 'rgba(255, 255, 0, 0.34)' };
+    }
+    const checkedKingSq = findCheckedKingSquare(currentFen);
+    if (checkedKingSq) {
+      styles[checkedKingSq] = {
+        ...styles[checkedKingSq],
+        backgroundImage:
+          'radial-gradient(circle, rgba(239, 68, 68, 0.9) 0%, rgba(239, 68, 68, 0.45) 55%, transparent 75%)',
+      };
+    }
+    return styles;
+  }, [currentFen, currentPly]);
 
   const chartData = useMemo(() => {
     if (!result) return [];
@@ -500,12 +583,37 @@ export const CheatingDetectorTab: React.FC<{ externalPgn?: string | null }> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-stone-100">
-              Analyze Any Game PGN for Engine Assistance
+              Analyze Game PGNs for Engine Assistance
             </h2>
             <p className="text-xs text-stone-400">
-              Stockfish evaluates every ply (MultiPV=3 + WDL) and scores both players across 7 supervised ML models, K-Means clustering, and Monte Carlo simulation.
+              Stockfish evaluates every ply (MultiPV=3 + WDL) and scores players across 7 supervised ML models, K-Means clustering, and Monte Carlo simulation.
             </p>
           </div>
+          <div className="flex items-center gap-1 bg-[#161512] p-1 rounded-lg border border-stone-800 text-xs">
+            <button
+              onClick={() => setAuditMode('single')}
+              className={`flex items-center gap-1.5 px-3 py-1 rounded-md cursor-pointer ${
+                auditMode === 'single'
+                  ? 'bg-emerald-600 text-white font-semibold'
+                  : 'text-stone-400 hover:text-stone-200'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" /> Single Game
+            </button>
+            <button
+              onClick={() => setAuditMode('batch')}
+              className={`flex items-center gap-1.5 px-3 py-1 rounded-md cursor-pointer ${
+                auditMode === 'batch'
+                  ? 'bg-emerald-600 text-white font-semibold'
+                  : 'text-stone-400 hover:text-stone-200'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" /> Multi-Game Audit
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => loadSample('human_game')}
@@ -531,6 +639,16 @@ export const CheatingDetectorTab: React.FC<{ externalPgn?: string | null }> = ({
               <input type="file" accept=".pgn,.txt" onChange={handleFileUpload} className="hidden" />
             </label>
           </div>
+
+          {auditMode === 'batch' && (
+            <input
+              type="text"
+              value={targetPlayer}
+              onChange={(e) => setTargetPlayer(e.target.value)}
+              placeholder="Target player name (optional, auto-detects most frequent)"
+              className="w-full sm:w-80 bg-[#161512] border border-stone-700 rounded-lg px-3 py-1.5 text-xs text-stone-200 focus:outline-none focus:border-emerald-500"
+            />
+          )}
         </div>
 
         {/* Lichess URL / ID Import */}
@@ -600,19 +718,112 @@ export const CheatingDetectorTab: React.FC<{ externalPgn?: string | null }> = ({
           >
             {loading ? (
               <>
-                <Sparkles className="w-4 h-4 animate-spin" /> Evaluating Moves & Running 7 ML Models...
+                <Sparkles className="w-4 h-4 animate-spin" />{' '}
+                {auditMode === 'batch'
+                  ? 'Auditing Multi-Game PGN...'
+                  : 'Evaluating Moves & Running 7 ML Models...'}
               </>
             ) : (
               <>
-                <Search className="w-4 h-4" /> Analyze PGN
+                <Search className="w-4 h-4" />{' '}
+                {auditMode === 'batch' ? 'Run Multi-Game Audit' : 'Analyze PGN'}
               </>
             )}
           </button>
         </div>
       </div>
 
-      {/* Analysis Results */}
-      {result && (
+      {/* Multi-Game Batch Audit Results */}
+      {batchResult && auditMode === 'batch' && (
+        <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-5 space-y-4 shadow-lg">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span className="text-[11px] uppercase tracking-wider text-stone-400">
+                Multi-Game Player Audit ({batchResult.games_analyzed} games)
+              </span>
+              <h3 className="text-lg font-bold text-stone-100">
+                Player: {batchResult.target_player}
+              </h3>
+            </div>
+            <span
+              className={`px-3 py-1 rounded-full text-xs font-semibold border ${
+                batchResult.summary.mean_xgb_cheat_prob >= 70
+                  ? 'bg-red-500/15 text-red-300 border-red-500/40'
+                  : batchResult.summary.mean_xgb_cheat_prob >= 45
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                    : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+              }`}
+            >
+              {batchResult.summary.aggregated_verdict} (Mean XGB:{' '}
+              {batchResult.summary.mean_xgb_cheat_prob.toFixed(1)}%)
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-center">
+            {[
+              { label: 'Mean XGBoost Risk', val: `${batchResult.summary.mean_xgb_cheat_prob}%` },
+              { label: 'Mean 7-Model Risk', val: `${batchResult.summary.mean_ensemble_cheat_prob}%` },
+              { label: 'Mean Accuracy', val: `${batchResult.summary.mean_accuracy_pct}%` },
+              { label: 'Mean ACPL', val: `${batchResult.summary.mean_acpl}` },
+              {
+                label: 'Games Flagged',
+                val: `${batchResult.summary.flagged_games} / ${batchResult.games_analyzed}`,
+              },
+            ].map((item) => (
+              <div key={item.label} className="rounded-lg bg-[#181714] border border-stone-800 p-3">
+                <div className="text-[10px] text-stone-400">{item.label}</div>
+                <div className="text-base font-bold text-stone-100 mt-0.5">{item.val}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="text-stone-400 border-b border-stone-800">
+                <tr>
+                  <th className="py-2 pr-3">Game</th>
+                  <th className="py-2 px-2">Side</th>
+                  <th className="py-2 px-2">Elo</th>
+                  <th className="py-2 px-2">Accuracy</th>
+                  <th className="py-2 px-2">ACPL</th>
+                  <th className="py-2 px-2">Top-1</th>
+                  <th className="py-2 px-2">XGBoost Risk</th>
+                  <th className="py-2 px-2">MC p-val</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-800/70">
+                {batchResult.games.map((g) => (
+                  <tr key={g.label} className="hover:bg-stone-800/40">
+                    <td className="py-2 pr-3 font-medium text-stone-200">{g.matchup}</td>
+                    <td className="py-2 px-2 capitalize">{g.side}</td>
+                    <td className="py-2 px-2">{g.elo}</td>
+                    <td className="py-2 px-2 text-emerald-300">{g.accuracy_pct}%</td>
+                    <td className="py-2 px-2">{g.acpl}</td>
+                    <td className="py-2 px-2">{(g.top1_match_rate * 100).toFixed(1)}%</td>
+                    <td
+                      className={`py-2 px-2 font-semibold ${
+                        g.primary_cheat_probability >= 75
+                          ? 'text-red-300'
+                          : g.primary_cheat_probability >= 45
+                            ? 'text-amber-300'
+                            : 'text-emerald-300'
+                      }`}
+                    >
+                      {g.primary_cheat_probability.toFixed(1)}%
+                    </td>
+                    <td className="py-2 px-2 text-stone-400">
+                      {g.monte_carlo_p !== null ? g.monte_carlo_p.toFixed(4) : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Single Game Analysis Results */}
+      {result && auditMode === 'single' && (
         <>
           {/* Game Metadata Banner */}
           <div className="rounded-xl bg-[#211f1c] border border-stone-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -752,24 +963,34 @@ export const CheatingDetectorTab: React.FC<{ externalPgn?: string | null }> = ({
                       {currentPly.quality}
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-2 text-xs text-stone-400">
-                    <div>
-                      CPL: <strong className="text-stone-100">{currentPly.cpl}</strong>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-400">
+                    <div className="flex gap-4">
+                      <span>
+                        CPL: <strong className="text-stone-100">{currentPly.cpl}</strong>
+                      </span>
+                      <span>
+                        Top-1:{' '}
+                        <strong
+                          className={currentPly.is_top1 ? 'text-emerald-300' : 'text-stone-300'}
+                        >
+                          {currentPly.is_top1 ? 'Yes' : 'No'}
+                        </strong>
+                      </span>
+                      <span>
+                        Gap:{' '}
+                        <strong className="text-stone-100">
+                          {currentPly.eval_gap_top1_top2} cp
+                        </strong>
+                      </span>
                     </div>
-                    <div>
-                      Top-1 Match:{' '}
-                      <strong
-                        className={currentPly.is_top1 ? 'text-emerald-300' : 'text-stone-300'}
+                    {onOpenInLiveBoard && (
+                      <button
+                        onClick={() => onOpenInLiveBoard(currentFen)}
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-[11px] font-medium text-emerald-300 cursor-pointer"
                       >
-                        {currentPly.is_top1 ? 'Yes' : 'No'}
-                      </strong>
-                    </div>
-                    <div>
-                      Sharpness Gap:{' '}
-                      <strong className="text-stone-100">
-                        {currentPly.eval_gap_top1_top2} cp
-                      </strong>
-                    </div>
+                        <ExternalLink className="w-3 h-3" /> Open in Live Board
+                      </button>
+                    )}
                   </div>
                 </div>
               )}

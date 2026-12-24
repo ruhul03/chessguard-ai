@@ -9,10 +9,16 @@ type TabKey = 'live' | 'detector' | 'benchmarks';
 export function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('live');
   const [sharedPgn, setSharedPgn] = useState<string | null>(null);
+  const [sharedFen, setSharedFen] = useState<{ fen: string; nonce: number } | null>(null);
 
   const handleSendToDetector = (pgn: string) => {
     setSharedPgn(pgn);
     setActiveTab('detector');
+  };
+
+  const handleOpenInLiveBoard = (fen: string) => {
+    setSharedFen({ fen, nonce: Date.now() });
+    setActiveTab('live');
   };
 
   return (
@@ -71,8 +77,15 @@ export function App() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
-        {activeTab === 'live' && <LiveBoardTab onSendToDetector={handleSendToDetector} />}
-        {activeTab === 'detector' && <CheatingDetectorTab externalPgn={sharedPgn} />}
+        {activeTab === 'live' && (
+          <LiveBoardTab onSendToDetector={handleSendToDetector} externalFen={sharedFen} />
+        )}
+        {activeTab === 'detector' && (
+          <CheatingDetectorTab
+            externalPgn={sharedPgn}
+            onOpenInLiveBoard={handleOpenInLiveBoard}
+          />
+        )}
         {activeTab === 'benchmarks' && <ModelComparisonTab />}
       </main>
     </div>

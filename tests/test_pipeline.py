@@ -76,6 +76,21 @@ def test_api_endpoints_and_websocket() -> None:
     assert len(body["white_report"]["verdict"]["predictions"]) == 7
     assert body["white_report"]["verdict"]["monte_carlo"]["available"] is True
     assert body["white_report"]["verdict"]["kmeans_cluster"] is not None
+    assert "accuracy_pct" in body["white_report"]["quality_summary"]
+    assert "Best" in body["white_report"]["quality_summary"]["counts"]
+
+    batch_res = client.post(
+        "/api/analyze-batch-pgn",
+        json={
+            "pgn_batch": OPERA_GAME_PGN + "\n\n" + OPERA_GAME_PGN,
+            "target_player": "Morphy, Paul",
+            "time_per_ply": 0.02,
+            "max_games": 2,
+        },
+    )
+    assert batch_res.status_code == 200
+    assert batch_res.json()["games_analyzed"] == 2
+    assert batch_res.json()["target_player"] == "Morphy, Paul"
 
     metrics_res = client.get("/api/model-metrics")
     assert metrics_res.status_code == 200

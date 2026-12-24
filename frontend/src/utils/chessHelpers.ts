@@ -171,6 +171,49 @@ export const QUALITY_BADGE_STYLES: Record<MoveQuality, string> = {
   Blunder: 'bg-red-500/20 text-red-300 border-red-500/40',
 };
 
+export type BoardThemeKey = 'green' | 'wood' | 'slate';
+
+export const BOARD_THEMES: Record<
+  BoardThemeKey,
+  { label: string; light: string; dark: string }
+> = {
+  green: { label: 'Green', light: '#ebecd0', dark: '#739552' },
+  wood: { label: 'Wood', light: '#f0d9b5', dark: '#b58863' },
+  slate: { label: 'Slate', light: '#dee3e6', dark: '#6d8a9e' },
+};
+
+/** Find the square of the side-to-move's King if currently in check, else null. */
+export function findCheckedKingSquare(fen: string): string | null {
+  try {
+    const chess = new Chess(fen);
+    if (!chess.inCheck()) return null;
+    const turn = chess.turn();
+    const board = chess.board();
+    const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    for (let r = 0; r < 8; r++) {
+      for (let f = 0; f < 8; f++) {
+        const sq = board[r][f];
+        if (sq && sq.type === 'k' && sq.color === turn) {
+          return `${files[f]}${8 - r}`;
+        }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function computeAccuracyFromLosses(winProbLosses: number[]): number {
+  if (winProbLosses.length === 0) return 0;
+  let sum = 0;
+  for (const wpl of winProbLosses) {
+    const acc = 103.1668 * Math.exp(-4.354 * Math.max(0, wpl)) - 3.1669;
+    sum += Math.max(0, Math.min(100, acc));
+  }
+  return Math.round((sum / winProbLosses.length) * 10) / 10;
+}
+
 /** Count how many times the current position (board + turn + castling + ep) appeared. */
 export function countPositionRepetitions(startFen: string, fens: string[]): number {
   const key = (fen: string) => fen.split(' ').slice(0, 4).join(' ');
@@ -186,6 +229,7 @@ export function countPositionRepetitions(startFen: string, fens: string[]): numb
 export async function renderBoardToPngBlob(options: {
   fen: string;
   orientation?: 'white' | 'black';
+  theme?: BoardThemeKey;
   lastMove?: { from: string; to: string } | null;
   arrows?: { startSquare: string; endSquare: string; color: string }[];
 }): Promise<Blob> {
@@ -197,6 +241,7 @@ export async function renderBoardToPngBlob(options: {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D context unavailable');
 
+  const palette = BOARD_THEMES[options.theme ?? 'green'];
   const flipped = options.orientation === 'black';
   const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
   const squareToXY = (square: string) => {
@@ -210,9 +255,26 @@ export async function renderBoardToPngBlob(options: {
   for (let row = 0; row < 8; row++) {
     for (let col = 0; col < 8; col++) {
       const isLight = (row + col) % 2 === 0;
-      ctx.fillStyle = isLight ? '#ebecd0' : '#739552';
+      ctx.fillStyle = isLight ? palette.light : palette.dark;
       ctx.fillRect(col * sq, row * sq, sq, sq);
     }
+  }
+
+  const checkSq = findCheckedKingSquare(options.fen);
+  if (checkSq) {
+    const { x, y } = squareToXY(checkSq);
+    const grad = ctx.createRadialGradient(
+      x + sq / 2,
+      y + sq / 2,
+      sq * 0.08,
+      x + sq / 2,
+      y + sq / 2,
+      sq * 0.52
+    );
+    grad.addColorStop(0, 'rgba(239, 68, 68, 0.9)');
+    grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y, sq, sq);
   }
 
   if (options.lastMove) {

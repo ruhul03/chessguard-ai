@@ -85,10 +85,53 @@ export interface PlayerVerdict {
   predictions: ModelPrediction[];
 }
 
+export interface QualitySummary {
+  accuracy_pct: number;
+  counts: {
+    Best: number;
+    Excellent: number;
+    Good: number;
+    Inaccuracy: number;
+    Mistake: number;
+    Blunder: number;
+  };
+}
+
 export interface PlayerReport {
   features?: Record<string, number | boolean | null>;
   verdict?: PlayerVerdict;
+  quality_summary?: QualitySummary;
   error?: string;
+}
+
+export interface BatchAuditGameRow {
+  label: string;
+  matchup: string;
+  side: string;
+  elo: number;
+  plies: number;
+  acpl: number;
+  top1_match_rate: number;
+  accuracy_pct: number;
+  primary_cheat_probability: number;
+  ensemble_cheat_probability: number;
+  risk_level: string;
+  monte_carlo_p: number | null;
+}
+
+export interface BatchAuditResponse {
+  target_player: string;
+  games_analyzed: number;
+  summary: {
+    mean_xgb_cheat_prob: number;
+    mean_ensemble_cheat_prob: number;
+    mean_acpl: number;
+    mean_accuracy_pct: number;
+    mean_top1_match_rate: number;
+    flagged_games: number;
+    aggregated_verdict: string;
+  };
+  games: BatchAuditGameRow[];
 }
 
 export interface AnalyzePGNResponse {

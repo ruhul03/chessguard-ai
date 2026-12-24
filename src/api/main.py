@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
+import math
 import random
 import re
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 import chess
 import chess.engine
+import chess.pgn
 import requests
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -65,6 +69,13 @@ class BotMoveRequest(BaseModel):
 
 class FetchLichessRequest(BaseModel):
     url_or_id: str = Field(..., min_length=4)
+
+
+class AnalyzeBatchPGNRequest(BaseModel):
+    pgn_batch: str = Field(..., min_length=10)
+    target_player: str | None = None
+    time_per_ply: float = Field(default=0.03, ge=0.01, le=0.25)
+    max_games: int = Field(default=8, ge=1, le=12)
 
 
 @app.get("/api/health")
@@ -186,6 +197,34 @@ async def evaluate_fen(req: EvaluateFENRequest) -> dict[str, Any]:
     )
 
 
+def _compute_side_quality_summary(plies: list[dict[str, Any]], color: str) -> dict[str, Any]:
+    side_plies = [p for p in plies if p.get("color") == color]
+    counts = {
+        "Best": 0,
+        "Excellent": 0,
+        "Good": 0,
+        "Inaccuracy": 0,
+        "Mistake": 0,
+        "Blunder": 0,
+    }
+    if not side_plies:
+        return {"accuracy_pct": 0.0, "counts": counts}
+
+    move_accs: list[float] = []
+    for p in side_plies:
+        q = str(p.get("quality", "Good"))
+        if q in counts:
+            counts[q] += 1
+        wpl = max(0.0, float(p.get("win_prob_loss", 0.0)))
+        acc = 103.1668 * math.exp(-4.354 * wpl) - 3.1669
+        move_accs.append(max(0.0, min(100.0, acc)))
+
+    return {
+        "accuracy_pct": round(sum(move_accs) / len(move_accs), 1),
+        "counts": counts,
+    }
+
+
 def _run_pgn_analysis(
     pgn: str,
     time_per_ply: float,
@@ -206,7 +245,12 @@ def _run_pgn_analysis(
         try:
             feats = extract_player_features(analysis, color=side)
             verdict = model_suite.predict_player(feats)
-            reports[side] = {"features": feats, "verdict": verdict}
+            q_summary = _compute_side_quality_summary(analysis["plies"], side)
+            reports[side] = {
+                "features": feats,
+                "verdict": verdict,
+                "quality_summary": q_summary,
+            }
         except ValueError as exc:
             reports[side] = {"error": str(exc)}
 
@@ -217,6 +261,133 @@ def _run_pgn_analysis(
         "white_report": reports.get("white"),
         "black_report": reports.get("black"),
     }
+
+
+def _run_batch_pgn_audit(
+    pgn_batch: str,
+    target_player: str | None,
+    time_per_ply: float,
+    max_games: int,
+) -> dict[str, Any]:
+    pgn_io = io.StringIO(pgn_batch)
+    parsed_games: list[tuple[chess.pgn.Game, str]] = []
+    player_counts: Counter[str] = Counter()
+
+    while len(parsed_games) < 30:
+        g = chess.pgn.read_game(pgn_io)
+        if g is None:
+            break
+        if sum(1 for _ in g.mainline_moves()) < 10:
+            continue
+        exporter = chess.pgn.StringExporter(headers=True, variations=False, comments=False)
+        pgn_str = g.accept(exporter)
+        parsed_games.append((g, pgn_str))
+        w = g.headers.get("White", "").strip()
+        b = g.headers.get("Black", "").strip()
+        if w and w != "?":
+            player_counts[w] += 1
+        if b and b != "?":
+            player_counts[b] += 1
+
+    if not parsed_games:
+        raise ValueError("No valid chess games (>= 10 plies) found in batch PGN.")
+
+    chosen_player = (target_player or "").strip()
+    if not chosen_player and player_counts:
+        chosen_player = player_counts.most_common(1)[0][0]
+
+    selected: list[tuple[str, str, str, str]] = []
+    for idx, (g, pgn_str) in enumerate(parsed_games, start=1):
+        w = g.headers.get("White", "White").strip()
+        b = g.headers.get("Black", "Black").strip()
+        if chosen_player:
+            if w.lower() == chosen_player.lower():
+                selected.append((f"Game {idx}", "white", f"{w} vs {b}", pgn_str))
+            elif b.lower() == chosen_player.lower():
+                selected.append((f"Game {idx}", "black", f"{w} vs {b}", pgn_str))
+        else:
+            selected.append((f"Game {idx}", "white", f"{w} vs {b}", pgn_str))
+        if len(selected) >= max_games:
+            break
+
+    if not selected:
+        raise ValueError(f"No games found for player '{chosen_player}'.")
+
+    model_suite.reload()
+    game_rows: list[dict[str, Any]] = []
+    with StockfishAnalyzer(threads=2, hash_mb=64) as analyzer:
+        for label, side, matchup, pgn_str in selected:
+            analysis = analyzer.analyze_pgn(
+                pgn_text=pgn_str,
+                time_per_ply=time_per_ply,
+                multipv=3,
+                max_plies=150,
+            )
+            feats = extract_player_features(analysis, color=side)
+            verdict = model_suite.predict_player(feats)
+            q_summary = _compute_side_quality_summary(analysis["plies"], side)
+            game_rows.append(
+                {
+                    "label": label,
+                    "matchup": matchup,
+                    "side": side,
+                    "elo": feats["player_elo"],
+                    "plies": feats["num_eval_plies"],
+                    "acpl": feats["acpl"],
+                    "top1_match_rate": feats["top1_match_rate"],
+                    "accuracy_pct": q_summary["accuracy_pct"],
+                    "primary_cheat_probability": verdict.get("primary_cheat_probability", 0.0),
+                    "ensemble_cheat_probability": verdict.get("ensemble_cheat_probability", 0.0),
+                    "risk_level": verdict.get("risk_level", "Unknown"),
+                    "monte_carlo_p": verdict.get("monte_carlo", {}).get("joint_p_value"),
+                }
+            )
+
+    n = len(game_rows)
+    mean_xgb = sum(r["primary_cheat_probability"] for r in game_rows) / n
+    mean_ens = sum(r["ensemble_cheat_probability"] for r in game_rows) / n
+    mean_acpl = sum(r["acpl"] for r in game_rows) / n
+    mean_acc = sum(r["accuracy_pct"] for r in game_rows) / n
+    mean_top1 = sum(r["top1_match_rate"] for r in game_rows) / n
+    flagged_count = sum(1 for r in game_rows if r["primary_cheat_probability"] >= 50.0)
+
+    if mean_xgb >= 70.0 or (flagged_count >= max(2, math.ceil(n * 0.6)) and mean_xgb >= 55.0):
+        agg_verdict = "High Multi-Game Suspicion"
+    elif mean_xgb >= 45.0 or flagged_count >= 1:
+        agg_verdict = "Moderate / Review Recommended"
+    else:
+        agg_verdict = "Consistent with Human Play"
+
+    return {
+        "target_player": chosen_player or "White",
+        "games_analyzed": n,
+        "summary": {
+            "mean_xgb_cheat_prob": round(mean_xgb, 2),
+            "mean_ensemble_cheat_prob": round(mean_ens, 2),
+            "mean_acpl": round(mean_acpl, 2),
+            "mean_accuracy_pct": round(mean_acc, 1),
+            "mean_top1_match_rate": round(mean_top1, 4),
+            "flagged_games": flagged_count,
+            "aggregated_verdict": agg_verdict,
+        },
+        "games": game_rows,
+    }
+
+
+@app.post("/api/analyze-batch-pgn")
+async def analyze_batch_pgn(req: AnalyzeBatchPGNRequest) -> dict[str, Any]:
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(
+            engine_executor,
+            _run_batch_pgn_audit,
+            req.pgn_batch,
+            req.target_player,
+            req.time_per_ply,
+            req.max_games,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/analyze-pgn")

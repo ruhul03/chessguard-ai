@@ -4,6 +4,7 @@ import type { Square } from 'chess.js';
 import { Chessboard } from 'react-chessboard';
 import type { Arrow } from 'react-chessboard';
 import {
+  BookOpen,
   Bot,
   Camera,
   Check,
@@ -11,6 +12,7 @@ import {
   ChevronLast,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Copy,
   Cpu,
   Download,
@@ -19,6 +21,7 @@ import {
   Flag,
   FlipVertical,
   Handshake,
+  Palette,
   RotateCcw,
   ShieldCheck,
   Undo2,
@@ -29,14 +32,18 @@ import {
 import { EvalBar, formatEvalLabel } from './EvalBar';
 import type { LiveEvalPayload } from '../types';
 import {
+  BOARD_THEMES,
   classifyWinDrop,
+  computeAccuracyFromLosses,
   computeMaterialAndCaptures,
   countPositionRepetitions,
+  findCheckedKingSquare,
   playChessSound,
   QUALITY_BADGE_STYLES,
   renderBoardToPngBlob,
 } from '../utils/chessHelpers';
-import type { MoveQuality } from '../utils/chessHelpers';
+import type { BoardThemeKey, MoveQuality } from '../utils/chessHelpers';
+import { detectOpening } from '../utils/openings';
 
 const ARROW_COLORS = [
   'rgba(16, 185, 129, 0.88)', // #1 Emerald
@@ -44,13 +51,28 @@ const ARROW_COLORS = [
   'rgba(251, 191, 36, 0.65)', // #3 Amber
 ];
 
+type TimeControlKey = 'untimed' | '3+2' | '5+0' | '10+0';
+
+const TIME_CONTROLS: Record<
+  TimeControlKey,
+  { label: string; initialMs: number; incrementMs: number }
+> = {
+  untimed: { label: 'Untimed', initialMs: 0, incrementMs: 0 },
+  '3+2': { label: '3+2 Blitz', initialMs: 180_000, incrementMs: 2_000 },
+  '5+0': { label: '5+0 Blitz', initialMs: 300_000, incrementMs: 0 },
+  '10+0': { label: '10+0 Rapid', initialMs: 600_000, incrementMs: 0 },
+};
+
 interface HistoryEntry {
   fen: string;
   san: string;
   uci: string;
   from: string;
   to: string;
+  color: 'w' | 'b';
+  isEnPassant?: boolean;
   quality?: MoveQuality;
+  winProbLoss?: number;
 }
 
 interface PendingPromotion {
@@ -59,25 +81,51 @@ interface PendingPromotion {
   color: 'w' | 'b';
 }
 
-interface LiveBoardTabProps {
-  onSendToDetector?: (pgn: string) => void;
+interface QueuedPremove {
+  from: string;
+  to: string;
+  promotion?: string;
 }
 
-export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) => {
+interface LiveBoardTabProps {
+  onSendToDetector?: (pgn: string) => void;
+  externalFen?: { fen: string; nonce: number } | null;
+}
+
+function formatClock(ms: number): string {
+  const clamped = Math.max(0, ms);
+  const totalSec = Math.floor(clamped / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (clamped < 10_000 && clamped > 0) {
+    const tenths = Math.floor((clamped % 1000) / 100);
+    return `${mins}:${String(secs).padStart(2, '0')}.${tenths}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
+  onSendToDetector,
+  externalFen,
+}) => {
   const [startFen, setStartFen] = useState<string>(() => new Chess().fen());
   const [game, setGame] = useState<Chess>(() => new Chess());
   const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [viewIndex, setViewIndex] = useState<number>(-1); // -1 = latest, -2 = initial start
+  const [viewIndex, setViewIndex] = useState<number>(-1);
   const [orientation, setOrientation] = useState<'white' | 'black'>('white');
+  const [boardTheme, setBoardTheme] = useState<BoardThemeKey>('green');
   const [showArrows, setShowArrows] = useState<boolean>(true);
   const [muted, setMuted] = useState<boolean>(false);
   const [playVsBot, setPlayVsBot] = useState<boolean>(false);
   const [botElo, setBotElo] = useState<number>(1500);
   const [botColor, setBotColor] = useState<'w' | 'b'>('b');
   const [botThinking, setBotThinking] = useState<boolean>(false);
+  const [premove, setPremove] = useState<QueuedPremove | null>(null);
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [pendingPromotion, setPendingPromotion] = useState<PendingPromotion | null>(null);
   const [manualOutcome, setManualOutcome] = useState<string | null>(null);
+  const [timeControl, setTimeControl] = useState<TimeControlKey>('untimed');
+  const [clocksMs, setClocksMs] = useState<{ w: number; b: number }>({ w: 0, b: 0 });
   const [fenInput, setFenInput] = useState<string>('');
   const [pgnInput, setPgnInput] = useState<string>('');
   const [showPgnLoader, setShowPgnLoader] = useState<boolean>(false);
@@ -96,6 +144,24 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
   const evalCacheRef = useRef<Map<string, LiveEvalPayload>>(new Map());
   const wsRef = useRef<WebSocket | null>(null);
 
+  // Apply external FEN when sent from Cheating Detector replay
+  useEffect(() => {
+    if (!externalFen?.fen) return;
+    try {
+      const loaded = new Chess(externalFen.fen);
+      setStartFen(loaded.fen());
+      setGame(loaded);
+      setHistory([]);
+      setViewIndex(-1);
+      setSelectedSquare(null);
+      setManualOutcome(null);
+      setPremove(null);
+      setIoStatus('Opened position from PGN Detector.');
+    } catch {
+      // ignore invalid external FEN
+    }
+  }, [externalFen]);
+
   const activeIdx = useMemo(() => {
     if (history.length === 0) return -2;
     if (viewIndex === -1 || viewIndex >= history.length) return history.length - 1;
@@ -107,7 +173,6 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
     return history[activeIdx] ?? null;
   }, [history, activeIdx]);
 
-  // Reconstruct full Chess instance with complete move history up to activeIdx
   const displayedBoard = useMemo(() => {
     const b = new Chess(startFen);
     if (activeIdx >= 0) {
@@ -144,6 +209,38 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
     [displayedBoard, manualOutcome]
   );
 
+  // Countdown Chess Clocks
+  useEffect(() => {
+    if (timeControl === 'untimed') return;
+    if (history.length === 0) return;
+    if (manualOutcome || game.isGameOver()) return;
+
+    const turn = game.turn();
+    let lastTick = performance.now();
+    const id = window.setInterval(() => {
+      const now = performance.now();
+      const delta = now - lastTick;
+      lastTick = now;
+      setClocksMs((prev) => {
+        const nextVal = Math.max(0, prev[turn] - delta);
+        if (nextVal === 0) {
+          const winner = turn === 'w' ? 'Black' : 'White';
+          setManualOutcome(`Timeout — ${winner} wins on time!`);
+          playChessSound('gameover', muted);
+        }
+        return { ...prev, [turn]: nextVal };
+      });
+    }, 100);
+
+    return () => window.clearInterval(id);
+  }, [game, history.length, manualOutcome, muted, timeControl]);
+
+  const selectTimeControl = (tc: TimeControlKey) => {
+    setTimeControl(tc);
+    const cfg = TIME_CONTROLS[tc];
+    setClocksMs({ w: cfg.initialMs, b: cfg.initialMs });
+  };
+
   // Connect WebSocket for real-time Stockfish suggestions & WDL
   useEffect(() => {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -169,7 +266,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
             setLiveEval(payload);
           }
         } catch {
-          // ignore malformed messages
+          // ignore
         }
       };
 
@@ -189,7 +286,6 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
     };
   }, []);
 
-  // Send updated FEN whenever board position changes
   useEffect(() => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -237,7 +333,6 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
         return false;
       }
 
-      // Replay full move history onto baseChess so repetition/50-move history stays intact
       const baseChess = new Chess(startFen);
       const prefix =
         activeIdx === -2
@@ -254,7 +349,13 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
       }
 
       if (baseChess.isGameOver()) return false;
-      if (playVsBot && baseChess.turn() === botColor) return false;
+
+      // Queue premove if bot is currently thinking
+      if (playVsBot && baseChess.turn() === botColor) {
+        setPremove({ from: sourceSquare, to: targetSquare, promotion: promotionPiece });
+        setSelectedSquare(null);
+        return false;
+      }
 
       const baseFen = baseChess.fen();
       const preEval =
@@ -270,12 +371,14 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
       if (!mv) return false;
 
       let moveQuality: MoveQuality | undefined;
+      let wpLoss: number | undefined;
       if (preEval && preEval.lines.length > 0) {
         const uciPlayed = mv.from + mv.to + (mv.promotion ?? '');
         const bestLine = preEval.lines[0];
         const isTop1 = bestLine.uci === uciPlayed;
         if (isTop1) {
           moveQuality = 'Best';
+          wpLoss = 0;
         } else {
           const matchedLine = preEval.lines.find((l) => l.uci === uciPlayed);
           if (matchedLine) {
@@ -287,7 +390,8 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
               moverTurn === 'w'
                 ? (matchedLine.win_pct_white + 0.5 * matchedLine.draw_pct) / 100
                 : (matchedLine.loss_pct_white + 0.5 * matchedLine.draw_pct) / 100;
-            moveQuality = classifyWinDrop(Math.max(0, bestWp - playedWp), false);
+            wpLoss = Math.max(0, bestWp - playedWp);
+            moveQuality = classifyWinDrop(wpLoss, false);
           }
         }
       }
@@ -304,13 +408,23 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
         playChessSound('move', muted);
       }
 
+      if (timeControl !== 'untimed') {
+        const inc = TIME_CONTROLS[timeControl].incrementMs;
+        if (inc > 0) {
+          setClocksMs((prev) => ({ ...prev, [moverTurn]: prev[moverTurn] + inc }));
+        }
+      }
+
       const newEntry: HistoryEntry = {
         fen: baseChess.fen(),
         san: mv.san,
         uci: mv.from + mv.to + (mv.promotion ?? ''),
         from: mv.from,
         to: mv.to,
+        color: moverTurn,
+        isEnPassant: mv.flags.includes('e'),
         quality: moveQuality,
+        winProbLoss: wpLoss,
       };
 
       setManualOutcome(null);
@@ -319,13 +433,36 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
       setViewIndex(-1);
       setSelectedSquare(null);
       setPendingPromotion(null);
+      setPremove(null);
       return true;
     },
-    [activeIdx, botColor, history, liveEval, manualOutcome, muted, playVsBot, startFen, viewIndex]
+    [
+      activeIdx,
+      botColor,
+      history,
+      liveEval,
+      manualOutcome,
+      muted,
+      playVsBot,
+      startFen,
+      timeControl,
+      viewIndex,
+    ]
   );
 
   const tryMoveOrPromptPromotion = useCallback(
     (sourceSquare: string, targetSquare: string): boolean => {
+      // Allow queuing premove while bot thinks
+      if (playVsBot && game.turn() === botColor && !isGameEnded) {
+        const movingPiece = game.get(sourceSquare as Square);
+        const humanColor = botColor === 'w' ? 'b' : 'w';
+        if (movingPiece && movingPiece.color === humanColor) {
+          setPremove({ from: sourceSquare, to: targetSquare, promotion: 'q' });
+          setSelectedSquare(null);
+        }
+        return false;
+      }
+
       const board = new Chess(currentFen);
       const piece = board.get(sourceSquare as Square);
       const isPawn = piece?.type === 'p';
@@ -346,8 +483,17 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
       }
       return executeMove(sourceSquare, targetSquare, 'q');
     },
-    [currentFen, executeMove]
+    [botColor, currentFen, executeMove, game, isGameEnded, playVsBot]
   );
+
+  // Execute queued premove as soon as it becomes human's turn
+  useEffect(() => {
+    if (!playVsBot || !premove) return;
+    if (game.turn() === botColor || game.isGameOver() || manualOutcome) return;
+    const queued = premove;
+    setPremove(null);
+    executeMove(queued.from, queued.to, queued.promotion || 'q');
+  }, [botColor, executeMove, game, manualOutcome, playVsBot, premove]);
 
   // Trigger Stockfish bot move when playing vs bot
   useEffect(() => {
@@ -385,6 +531,13 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
           else if (mv.captured) playChessSound('capture', muted);
           else playChessSound('move', muted);
 
+          if (timeControl !== 'untimed') {
+            const inc = TIME_CONTROLS[timeControl].incrementMs;
+            if (inc > 0) {
+              setClocksMs((prev) => ({ ...prev, [botColor]: prev[botColor] + inc }));
+            }
+          }
+
           setGame(next);
           setHistory((prev) => [
             ...prev,
@@ -394,6 +547,8 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
               uci: mv.from + mv.to + (mv.promotion ?? ''),
               from: mv.from,
               to: mv.to,
+              color: botColor,
+              isEnPassant: mv.flags.includes('e'),
             },
           ]);
         }
@@ -406,12 +561,12 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
     return () => {
       cancelled = true;
     };
-  }, [playVsBot, botColor, botElo, game, history, manualOutcome, muted, startFen, viewIndex]);
+  }, [playVsBot, botColor, botElo, game, history, manualOutcome, muted, startFen, timeControl, viewIndex]);
 
   const onSquareClick = ({ square }: { square: string }) => {
     if (selectedSquare && selectedSquare !== square) {
       const moved = tryMoveOrPromptPromotion(selectedSquare, square);
-      if (moved) return;
+      if (moved || premove) return;
     }
     if (isGameEnded) {
       setSelectedSquare(null);
@@ -419,10 +574,13 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
     }
     const board = new Chess(currentFen);
     const boardPiece = board.get(square as Square);
-    if (boardPiece && boardPiece.color === board.turn()) {
+    const humanColor = botColor === 'w' ? 'b' : 'w';
+    const canSelectForPremove = playVsBot && game.turn() === botColor && boardPiece?.color === humanColor;
+    if (boardPiece && (boardPiece.color === board.turn() || canSelectForPremove)) {
       setSelectedSquare((prev) => (prev === square ? null : square));
     } else {
       setSelectedSquare(null);
+      setPremove(null);
     }
   };
 
@@ -439,6 +597,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
       });
     }
     setManualOutcome(null);
+    setPremove(null);
     setGame(rebuilt);
     setHistory(nextHistory);
     setViewIndex(-1);
@@ -454,7 +613,12 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
     setSelectedSquare(null);
     setPendingPromotion(null);
     setManualOutcome(null);
+    setPremove(null);
     setIoStatus(null);
+    if (timeControl !== 'untimed') {
+      const ms = TIME_CONTROLS[timeControl].initialMs;
+      setClocksMs({ w: ms, b: ms });
+    }
   };
 
   const loadFen = () => {
@@ -467,6 +631,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
       setViewIndex(-1);
       setSelectedSquare(null);
       setManualOutcome(null);
+      setPremove(null);
       setIoStatus('Loaded custom FEN.');
     } catch {
       setIoStatus('Invalid FEN string.');
@@ -490,6 +655,8 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
           uci: applied.from + applied.to + (applied.promotion ?? ''),
           from: applied.from,
           to: applied.to,
+          color: applied.color,
+          isEnPassant: applied.flags.includes('e'),
         });
       }
       setStartFen(initialFen);
@@ -497,6 +664,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
       setHistory(entries);
       setViewIndex(-1);
       setManualOutcome(null);
+      setPremove(null);
       setSelectedSquare(null);
       setShowPgnLoader(false);
       setIoStatus(`Loaded PGN (${entries.length} plies).`);
@@ -556,6 +724,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
       const blob = await renderBoardToPngBlob({
         fen: currentFen,
         orientation,
+        theme: boardTheme,
         lastMove: displayedEntry ? { from: displayedEntry.from, to: displayedEntry.to } : null,
         arrows,
       });
@@ -576,6 +745,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
     const blob = await renderBoardToPngBlob({
       fen: currentFen,
       orientation,
+      theme: boardTheme,
       lastMove: displayedEntry ? { from: displayedEntry.from, to: displayedEntry.to } : null,
       arrows,
     });
@@ -612,12 +782,38 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
       styles[displayedEntry.from] = { backgroundColor: 'rgba(255, 255, 0, 0.25)' };
       styles[displayedEntry.to] = { backgroundColor: 'rgba(255, 255, 0, 0.35)' };
     }
+    // Red radial glow on checked King square
+    const checkedKingSq = findCheckedKingSquare(currentFen);
+    if (checkedKingSq) {
+      styles[checkedKingSq] = {
+        ...styles[checkedKingSq],
+        backgroundImage:
+          'radial-gradient(circle, rgba(239, 68, 68, 0.9) 0%, rgba(239, 68, 68, 0.45) 55%, transparent 75%)',
+      };
+    }
+    // Premove highlight
+    if (premove) {
+      styles[premove.from] = { backgroundColor: 'rgba(56, 189, 248, 0.42)' };
+      styles[premove.to] = { backgroundColor: 'rgba(56, 189, 248, 0.55)' };
+    }
     if (selectedSquare && !isGameEnded) {
       styles[selectedSquare] = { backgroundColor: 'rgba(16, 185, 129, 0.45)' };
       const board = new Chess(currentFen);
       const legal = board.moves({ square: selectedSquare as Square, verbose: true });
       for (const mv of legal) {
-        if (mv.captured) {
+        if (mv.flags.includes('e')) {
+          // Highlight en passant target square and the captured enemy pawn square
+          const capturedPawnSq = `${mv.to[0]}${selectedSquare[1]}`;
+          styles[mv.to] = {
+            ...styles[mv.to],
+            backgroundImage:
+              'radial-gradient(circle, transparent 55%, rgba(245, 158, 11, 0.85) 58%, rgba(245, 158, 11, 0.85) 75%, transparent 78%)',
+          };
+          styles[capturedPawnSq] = {
+            ...styles[capturedPawnSq],
+            backgroundColor: 'rgba(245, 158, 11, 0.38)',
+          };
+        } else if (mv.captured) {
           styles[mv.to] = {
             ...styles[mv.to],
             backgroundImage:
@@ -633,9 +829,30 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
       }
     }
     return styles;
-  }, [currentFen, displayedEntry, isGameEnded, selectedSquare]);
+  }, [currentFen, displayedEntry, isGameEnded, premove, selectedSquare]);
 
   const material = useMemo(() => computeMaterialAndCaptures(currentFen), [currentFen]);
+
+  const opening = useMemo(() => {
+    const sans = history.slice(0, activeIdx + 1).map((h) => h.san);
+    return detectOpening(sans);
+  }, [activeIdx, history]);
+
+  const liveAccuracySummary = useMemo(() => {
+    const wLosses = history
+      .filter((h) => h.color === 'w' && h.winProbLoss !== undefined)
+      .map((h) => h.winProbLoss as number);
+    const bLosses = history
+      .filter((h) => h.color === 'b' && h.winProbLoss !== undefined)
+      .map((h) => h.winProbLoss as number);
+    if (wLosses.length === 0 && bLosses.length === 0) return null;
+    return {
+      whiteAcc: wLosses.length > 0 ? computeAccuracyFromLosses(wLosses) : null,
+      blackAcc: bLosses.length > 0 ? computeAccuracyFromLosses(bLosses) : null,
+      wCount: wLosses.length,
+      bCount: bLosses.length,
+    };
+  }, [history]);
 
   const movePairs = useMemo(() => {
     const pairs: {
@@ -673,6 +890,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
     return `${displayedBoard.turn() === 'w' ? 'White' : 'Black'} to move`;
   }, [displayedBoard, manualOutcome]);
 
+  const themePalette = BOARD_THEMES[boardTheme];
   const topSide = orientation === 'white' ? 'black' : 'white';
   const bottomSide = orientation === 'white' ? 'white' : 'black';
 
@@ -690,6 +908,9 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
         : material.whiteAdvantage < 0
           ? -material.whiteAdvantage
           : 0;
+    const sideTurnKey = side === 'white' ? 'w' : 'b';
+    const isTurnActive = !isGameEnded && game.turn() === sideTurnKey && history.length > 0;
+    const clockMs = clocksMs[sideTurnKey];
 
     return (
       <div className="w-full max-w-[490px] flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#211f1c] border border-stone-800 text-xs">
@@ -700,11 +921,24 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
             }`}
           />
           <span className="font-semibold text-stone-100">{label}</span>
-        </div>
-        <div className="flex items-center gap-1.5 text-sm leading-none text-stone-300">
-          <span className="tracking-tight">{captured.join('')}</span>
+          <span className="tracking-tight text-sm leading-none text-stone-300">
+            {captured.join('')}
+          </span>
           {lead > 0 && <span className="text-[11px] font-bold text-stone-400">+{lead}</span>}
         </div>
+        {timeControl !== 'untimed' && (
+          <div
+            className={`font-mono font-bold px-2 py-0.5 rounded border text-xs ${
+              clockMs <= 10_000 && history.length > 0
+                ? 'bg-red-500/20 border-red-500/50 text-red-300'
+                : isTurnActive
+                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-200'
+                  : 'bg-[#161512] border-stone-700 text-stone-300'
+            }`}
+          >
+            {formatClock(clockMs)}
+          </div>
+        )}
       </div>
     );
   };
@@ -732,8 +966,8 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
                   squareStyles,
                   allowDrawingArrows: true,
                   clearArrowsOnPositionChange: false,
-                  darkSquareStyle: { backgroundColor: '#739552' },
-                  lightSquareStyle: { backgroundColor: '#ebecd0' },
+                  darkSquareStyle: { backgroundColor: themePalette.dark },
+                  lightSquareStyle: { backgroundColor: themePalette.light },
                   onPieceDrop: ({ sourceSquare, targetSquare }) =>
                     targetSquare ? tryMoveOrPromptPromotion(sourceSquare, targetSquare) : false,
                   onSquareClick,
@@ -778,12 +1012,17 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
           </div>
         </div>
 
-        {/* Draw / Repetition Alerts */}
-        {(repetitionCount >= 2 || halfMoveClock >= 20 || isGameEnded) && (
+        {/* Draw / Repetition / Premove Alerts */}
+        {(repetitionCount >= 2 || halfMoveClock >= 20 || isGameEnded || premove) && (
           <div className="mt-3 w-full max-w-[540px] flex flex-wrap items-center justify-center gap-2 text-xs">
             {isGameEnded && (
               <span className="px-3 py-1 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-200 font-semibold">
                 {gameStatus}
+              </span>
+            )}
+            {premove && (
+              <span className="px-3 py-1 rounded-full bg-sky-500/15 border border-sky-500/40 text-sky-300">
+                Premove queued: {premove.from} → {premove.to}
               </span>
             )}
             {!isGameEnded && repetitionCount === 2 && (
@@ -901,7 +1140,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
         </div>
       </div>
 
-      {/* Right: Stockfish Live Suggestions + WDL + Play vs Bot + Move List & Export */}
+      {/* Right: Stockfish Live Suggestions + WDL + Play/Clocks/Themes + Move List */}
       <div className="lg:col-span-5 flex flex-col gap-4">
         {/* Live Engine Card */}
         <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 shadow-lg">
@@ -999,10 +1238,29 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
             <span>{gameStatus}</span>
             {botThinking && <span className="text-amber-300">Bot thinking...</span>}
           </div>
+
+          {/* Live CAPS Accuracy Pill */}
+          {liveAccuracySummary && (
+            <div className="mt-3 pt-2.5 border-t border-stone-800 flex items-center justify-between text-[11px]">
+              <span className="text-stone-400">Live Game Accuracy:</span>
+              <div className="flex gap-3">
+                {liveAccuracySummary.whiteAcc !== null && (
+                  <span className="text-stone-200">
+                    White: <strong className="text-emerald-300">{liveAccuracySummary.whiteAcc}%</strong>
+                  </span>
+                )}
+                {liveAccuracySummary.blackAcc !== null && (
+                  <span className="text-stone-200">
+                    Black: <strong className="text-sky-300">{liveAccuracySummary.blackAcc}%</strong>
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Play vs Bot Controls */}
-        <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4">
+        {/* Play vs Bot, Time Control & Board Theme */}
+        <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Bot className="w-4 h-4 text-sky-400" />
@@ -1015,11 +1273,12 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
                 onChange={(e) => setPlayVsBot(e.target.checked)}
                 className="accent-emerald-500 w-4 h-4"
               />
-              <span>{playVsBot ? 'Active' : 'Off (Analysis Mode)'}</span>
+              <span>{playVsBot ? 'Active' : 'Off (Analysis)'}</span>
             </label>
           </div>
+
           {playVsBot && (
-            <div className="mt-3 pt-3 border-t border-stone-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="pt-2 border-t border-stone-800 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2 flex-1 min-w-[160px]">
                 <span className="text-stone-400">Elo: {botElo}</span>
                 <input
@@ -1033,7 +1292,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
                 />
               </div>
               <div className="flex items-center gap-1">
-                <span className="text-stone-400 mr-1">You play:</span>
+                <span className="text-stone-400 mr-1">You:</span>
                 <button
                   onClick={() => {
                     setBotColor('b');
@@ -1063,14 +1322,60 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
               </div>
             </div>
           )}
+
+          {/* Clock + Theme Bar */}
+          <div className="pt-2 border-t border-stone-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-1">
+              <Clock className="w-3.5 h-3.5 text-stone-400 mr-0.5" />
+              {(Object.keys(TIME_CONTROLS) as TimeControlKey[]).map((key) => (
+                <button
+                  key={key}
+                  onClick={() => selectTimeControl(key)}
+                  className={`px-2 py-1 rounded cursor-pointer ${
+                    timeControl === key
+                      ? 'bg-emerald-600/25 border border-emerald-500/50 text-emerald-300 font-semibold'
+                      : 'bg-stone-800 text-stone-400 hover:text-stone-200'
+                  }`}
+                >
+                  {TIME_CONTROLS[key].label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1">
+              <Palette className="w-3.5 h-3.5 text-stone-400 mr-0.5" />
+              {(Object.keys(BOARD_THEMES) as BoardThemeKey[]).map((tk) => (
+                <button
+                  key={tk}
+                  onClick={() => setBoardTheme(tk)}
+                  className={`px-2 py-1 rounded cursor-pointer ${
+                    boardTheme === tk
+                      ? 'bg-sky-500/20 border border-sky-500/50 text-sky-300 font-semibold'
+                      : 'bg-stone-800 text-stone-400 hover:text-stone-200'
+                  }`}
+                >
+                  {BOARD_THEMES[tk].label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
         {/* Move History & Copy / Import PGN, FEN, PNG */}
         <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
-              Move List & Export
-            </h3>
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
+                Move List & Export
+              </h3>
+              {opening && (
+                <div className="flex items-center gap-1 text-[11px] text-emerald-300 mt-0.5">
+                  <BookOpen className="w-3 h-3" />
+                  <span>
+                    {opening.eco} • {opening.name}
+                  </span>
+                </div>
+              )}
+            </div>
             <div className="flex flex-wrap gap-1.5">
               <button
                 onClick={() => copyText('fen')}
@@ -1136,7 +1441,12 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
                         : 'hover:bg-stone-800 text-stone-200'
                     }`}
                   >
-                    <span>{pair.white?.san}</span>
+                    <span>
+                      {pair.white?.san}
+                      {pair.white?.isEnPassant && (
+                        <span className="ml-1 text-[9px] text-amber-300">e.p.</span>
+                      )}
+                    </span>
                     {pair.white?.quality && (
                       <span className="text-[9px] text-stone-400">{pair.white.quality}</span>
                     )}
@@ -1150,7 +1460,12 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) 
                           : 'hover:bg-stone-800 text-stone-200'
                       }`}
                     >
-                      <span>{pair.black.san}</span>
+                      <span>
+                        {pair.black.san}
+                        {pair.black.isEnPassant && (
+                          <span className="ml-1 text-[9px] text-amber-300">e.p.</span>
+                        )}
+                      </span>
                       {pair.black.quality && (
                         <span className="text-[9px] text-stone-400">{pair.black.quality}</span>
                       )}
