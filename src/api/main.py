@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
+import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import Any, Callable
 
 import chess
 import chess.engine
+import requests
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -60,6 +63,10 @@ class BotMoveRequest(BaseModel):
     time_limit: float = Field(default=0.25, ge=0.05, le=2.0)
 
 
+class FetchLichessRequest(BaseModel):
+    url_or_id: str = Field(..., min_length=4)
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     sf_ok = False
@@ -98,7 +105,24 @@ def get_model_metrics() -> dict[str, Any]:
 def get_sample_pgns() -> dict[str, str]:
     samples_path = PROCESSED_DATA_DIR / "sample_pgns.json"
     if samples_path.exists():
-        return json.loads(samples_path.read_text(encoding="utf-8"))
+        data = json.loads(samples_path.read_text(encoding="utf-8"))
+        # Generate & cache a selective-engine sample if missing
+        if not data.get("selective_cheating_game") and data.get("human_game"):
+            try:
+                from src.data.build_dataset import generate_cheating_pgn
+
+                sf_path = find_stockfish_binary()
+                data["selective_cheating_game"] = generate_cheating_pgn(
+                    seed_pgn=data["human_game"],
+                    cheat_color=chess.BLACK,
+                    mode="selective",
+                    rng=random.Random(77),
+                    sf_path=sf_path,
+                )
+                samples_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+        return data
 
     # Fallback built-in Opera Game PGN
     return {
@@ -111,7 +135,37 @@ def get_sample_pgns() -> dict[str, str]:
             "13. Rxd7 Rxd7 14. Rd1 Qe6 15. Bxd7+ Nxd7 16. Qb8+ Nxb8 17. Rd8# 1-0"
         ),
         "cheating_game": "",
+        "selective_cheating_game": "",
     }
+
+
+@app.post("/api/fetch-lichess-game")
+def fetch_lichess_game(req: FetchLichessRequest) -> dict[str, str]:
+    raw = req.url_or_id.strip()
+    m = re.search(r"(?:lichess\.org/)?([A-Za-z0-9]{8})", raw)
+    if not m:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide a valid Lichess game URL or 8-character game ID.",
+        )
+    game_id = m.group(1)
+    url = f"https://lichess.org/game/export/{game_id}"
+    try:
+        resp = requests.get(
+            url,
+            params={"clocks": "true", "evals": "false", "opening": "true"},
+            headers={"Accept": "application/x-chess-pgn"},
+            timeout=15,
+        )
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to contact Lichess: {exc}") from exc
+
+    if resp.status_code != 200 or not resp.text.strip():
+        raise HTTPException(
+            status_code=404,
+            detail=f"Lichess game '{game_id}' not found (status {resp.status_code}).",
+        )
+    return {"game_id": game_id, "pgn": resp.text}
 
 
 def _run_fen_eval(fen: str, time_limit: float, multipv: int) -> dict[str, Any]:
@@ -132,13 +186,18 @@ async def evaluate_fen(req: EvaluateFENRequest) -> dict[str, Any]:
     )
 
 
-def _run_pgn_analysis(pgn: str, time_per_ply: float) -> dict[str, Any]:
+def _run_pgn_analysis(
+    pgn: str,
+    time_per_ply: float,
+    on_progress: Callable[[int, int, str], None] | None = None,
+) -> dict[str, Any]:
     with StockfishAnalyzer(threads=2, hash_mb=64) as analyzer:
         analysis = analyzer.analyze_pgn(
             pgn_text=pgn,
             time_per_ply=time_per_ply,
             multipv=3,
             max_plies=180,
+            on_progress=on_progress,
         )
 
     model_suite.reload()
@@ -207,6 +266,46 @@ async def play_bot_move(req: BotMoveRequest) -> dict[str, Any]:
     return await loop.run_in_executor(
         engine_executor, _play_bot_move_sync, req.fen, req.elo, req.time_limit
     )
+
+
+@app.websocket("/ws/analyze-pgn")
+async def ws_analyze_pgn(websocket: WebSocket) -> None:
+    """Analyze a PGN while streaming ply-by-ply progress over WebSocket."""
+    await websocket.accept()
+    try:
+        req = await websocket.receive_json()
+        pgn = str(req.get("pgn", ""))
+        time_per_ply = float(req.get("time_per_ply", 0.04))
+        if len(pgn.strip()) < 5:
+            await websocket.send_json({"type": "error", "detail": "PGN text is empty."})
+            return
+
+        loop = asyncio.get_running_loop()
+
+        def progress_cb(ply: int, total: int, san: str) -> None:
+            asyncio.run_coroutine_threadsafe(
+                websocket.send_json(
+                    {"type": "progress", "ply": ply, "total_plies": total, "san": san}
+                ),
+                loop,
+            )
+
+        result = await loop.run_in_executor(
+            engine_executor, _run_pgn_analysis, pgn, time_per_ply, progress_cb
+        )
+        await websocket.send_json({"type": "complete", "result": result})
+    except WebSocketDisconnect:
+        pass
+    except ValueError as exc:
+        try:
+            await websocket.send_json({"type": "error", "detail": str(exc)})
+        except Exception:
+            pass
+    except Exception as exc:
+        try:
+            await websocket.send_json({"type": "error", "detail": f"Analysis error: {exc}"})
+        except Exception:
+            pass
 
 
 @app.websocket("/ws/live-analysis")

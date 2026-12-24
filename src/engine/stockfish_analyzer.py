@@ -5,7 +5,7 @@ import math
 import re
 from dataclasses import dataclass, asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import chess
 import chess.engine
@@ -261,6 +261,7 @@ class StockfishAnalyzer:
         depth: int | None = None,
         multipv: int = 3,
         max_plies: int = 200,
+        on_progress: Callable[[int, int, str], None] | None = None,
     ) -> dict[str, Any]:
         """Analyze every ply of a PGN game and return headers + per-ply evaluations."""
         self.open()
@@ -273,6 +274,8 @@ class StockfishAnalyzer:
         headers = dict(game.headers)
         board = game.board()
         limit = chess.engine.Limit(time=time_per_ply, depth=depth)
+        mainline_nodes = list(game.mainline())
+        total_expected = min(len(mainline_nodes), max_plies)
 
         # Parse time control increment if present (e.g., "300+3")
         increment = 0.0
@@ -288,7 +291,7 @@ class StockfishAnalyzer:
 
         # Cache pre-move analysis of next board using post-move analysis?
         # Evaluating pre-move directly with multipv gives top-3 + eval gap cleanly.
-        for ply_idx, node in enumerate(game.mainline(), start=1):
+        for ply_idx, node in enumerate(mainline_nodes, start=1):
             if ply_idx > max_plies:
                 break
 
@@ -421,6 +424,8 @@ class StockfishAnalyzer:
                     top_lines=top_lines,
                 )
             )
+            if on_progress is not None:
+                on_progress(ply_idx, total_expected, san)
 
         return {
             "headers": headers,

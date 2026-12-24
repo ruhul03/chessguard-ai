@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { BarChart3, RefreshCw } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowUpDown, BarChart3, RefreshCw, X, ZoomIn } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -10,12 +10,17 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { EvaluationSummary } from '../types';
+import type { EvaluationSummary, ModelMetricRow } from '../types';
+
+type SortField = 'accuracy' | 'precision' | 'recall' | 'f1_score' | 'roc_auc' | 'test_infer_ms';
 
 export const ModelComparisonTab: React.FC = () => {
   const [summary, setSummary] = useState<EvaluationSummary | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [sortField, setSortField] = useState<SortField>('f1_score');
+  const [sortDesc, setSortDesc] = useState<boolean>(true);
+  const [zoomPlot, setZoomPlot] = useState<string | null>(null);
 
   const loadMetrics = async () => {
     setLoading(true);
@@ -37,6 +42,32 @@ export const ModelComparisonTab: React.FC = () => {
   useEffect(() => {
     loadMetrics();
   }, []);
+
+  useEffect(() => {
+    if (!zoomPlot) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoomPlot(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [zoomPlot]);
+
+  const sortedModels = useMemo(() => {
+    if (!summary) return [];
+    return [...summary.models].sort((a: ModelMetricRow, b: ModelMetricRow) => {
+      const diff = Number(a[sortField]) - Number(b[sortField]);
+      return sortDesc ? -diff : diff;
+    });
+  }, [summary, sortField, sortDesc]);
+
+  const handleSort = (field: SortField) => {
+    if (sortField === field) {
+      setSortDesc((d) => !d);
+    } else {
+      setSortField(field);
+      setSortDesc(field !== 'test_infer_ms');
+    }
+  };
 
   if (loading) {
     return (
@@ -68,7 +99,31 @@ export const ModelComparisonTab: React.FC = () => {
     F1: Number((m.f1_score * 100).toFixed(1)),
   }));
 
+  const eloSliceChartData = summary.models.map((m) => {
+    const e = m.slices?.elo_brackets ?? {};
+    return {
+      name: m.name,
+      '<1400': e['<1400'] ? Number((e['<1400'].accuracy * 100).toFixed(1)) : 0,
+      '1400-1800': e['1400-1800'] ? Number((e['1400-1800'].accuracy * 100).toFixed(1)) : 0,
+      '1800+': e['1800+'] ? Number((e['1800+'].accuracy * 100).toFixed(1)) : 0,
+    };
+  });
+
   const bestModel = [...summary.models].sort((a, b) => b.f1_score - a.f1_score)[0];
+
+  const SortHeader: React.FC<{ label: string; field: SortField }> = ({ label, field }) => (
+    <th className="py-2 px-2">
+      <button
+        onClick={() => handleSort(field)}
+        className={`inline-flex items-center gap-1 hover:text-stone-200 cursor-pointer ${
+          sortField === field ? 'text-emerald-300 font-semibold' : ''
+        }`}
+      >
+        {label}
+        <ArrowUpDown className="w-3 h-3" />
+      </button>
+    </th>
+  );
 
   return (
     <div className="space-y-6">
@@ -91,13 +146,13 @@ export const ModelComparisonTab: React.FC = () => {
         ))}
       </div>
 
-      {/* Metrics Table */}
+      {/* Sortable Metrics Table */}
       <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 overflow-x-auto">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <BarChart3 className="w-4 h-4 text-emerald-400" />
             <h3 className="text-sm font-bold text-stone-100">
-              {summary.models.length}-Model Supervised Classification Benchmark (Test Set)
+              {summary.models.length}-Model Supervised Classification Benchmark (Click Headers to Sort)
             </h3>
           </div>
           {bestModel && (
@@ -111,16 +166,16 @@ export const ModelComparisonTab: React.FC = () => {
           <thead className="text-stone-400 border-b border-stone-800">
             <tr>
               <th className="py-2 pr-3">Model</th>
-              <th className="py-2 px-2">Accuracy</th>
-              <th className="py-2 px-2">Precision</th>
-              <th className="py-2 px-2">Recall</th>
-              <th className="py-2 px-2">F1-Score (95% CI)</th>
-              <th className="py-2 px-2">ROC-AUC</th>
-              <th className="py-2 px-2">Infer (ms)</th>
+              <SortHeader label="Accuracy" field="accuracy" />
+              <SortHeader label="Precision" field="precision" />
+              <SortHeader label="Recall" field="recall" />
+              <SortHeader label="F1-Score (95% CI)" field="f1_score" />
+              <SortHeader label="ROC-AUC" field="roc_auc" />
+              <SortHeader label="Infer (ms)" field="test_infer_ms" />
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-800/70">
-            {summary.models.map((m) => (
+            {sortedModels.map((m) => (
               <tr key={m.key} className="hover:bg-stone-800/40">
                 <td className="py-2.5 pr-3 font-semibold text-stone-100">{m.name}</td>
                 <td className="py-2.5 px-2">{(m.accuracy * 100).toFixed(2)}%</td>
@@ -140,42 +195,70 @@ export const ModelComparisonTab: React.FC = () => {
         </table>
       </div>
 
-      {/* Slice-Based Error Analysis */}
-      <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 overflow-x-auto">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400 mb-3">
-          Slice-Based Accuracy Analysis (Elo Brackets & Cheating Intensity)
-        </h3>
-        <table className="w-full text-xs text-left">
-          <thead className="text-stone-400 border-b border-stone-800">
-            <tr>
-              <th className="py-2 pr-3">Model</th>
-              <th className="py-2 px-2">Elo &lt;1400</th>
-              <th className="py-2 px-2">Elo 1400–1800</th>
-              <th className="py-2 px-2">Elo 1800+</th>
-              <th className="py-2 px-2">Human (Specificity)</th>
-              <th className="py-2 px-2">Full Engine</th>
-              <th className="py-2 px-2">Selective Engine</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-stone-800/70">
-            {summary.models.map((m) => {
-              const e = m.slices?.elo_brackets ?? {};
-              const c = m.slices?.cheat_modes ?? {};
-              const fmt = (val?: number) => (val !== undefined ? `${(val * 100).toFixed(1)}%` : '—');
-              return (
-                <tr key={m.key} className="hover:bg-stone-800/40">
-                  <td className="py-2 pr-3 font-semibold text-stone-100">{m.name}</td>
-                  <td className="py-2 px-2">{fmt(e['<1400']?.accuracy)}</td>
-                  <td className="py-2 px-2">{fmt(e['1400-1800']?.accuracy)}</td>
-                  <td className="py-2 px-2">{fmt(e['1800+']?.accuracy)}</td>
-                  <td className="py-2 px-2 text-emerald-300">{fmt(c['human']?.detection_accuracy)}</td>
-                  <td className="py-2 px-2 text-sky-300">{fmt(c['full']?.detection_accuracy)}</td>
-                  <td className="py-2 px-2 text-amber-300">{fmt(c['selective']?.detection_accuracy)}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+      {/* Slice-Based Error Analysis Table + Elo Chart */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-7 rounded-xl bg-[#211f1c] border border-stone-800 p-4 overflow-x-auto">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400 mb-3">
+            Slice-Based Accuracy Analysis (Elo Brackets & Cheating Intensity)
+          </h3>
+          <table className="w-full text-xs text-left">
+            <thead className="text-stone-400 border-b border-stone-800">
+              <tr>
+                <th className="py-2 pr-3">Model</th>
+                <th className="py-2 px-2">Elo &lt;1400</th>
+                <th className="py-2 px-2">1400–1800</th>
+                <th className="py-2 px-2">1800+</th>
+                <th className="py-2 px-2">Human</th>
+                <th className="py-2 px-2">Full</th>
+                <th className="py-2 px-2">Selective</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-stone-800/70">
+              {sortedModels.map((m) => {
+                const e = m.slices?.elo_brackets ?? {};
+                const c = m.slices?.cheat_modes ?? {};
+                const fmt = (val?: number) => (val !== undefined ? `${(val * 100).toFixed(1)}%` : '—');
+                return (
+                  <tr key={m.key} className="hover:bg-stone-800/40">
+                    <td className="py-2 pr-3 font-semibold text-stone-100">{m.name}</td>
+                    <td className="py-2 px-2">{fmt(e['<1400']?.accuracy)}</td>
+                    <td className="py-2 px-2">{fmt(e['1400-1800']?.accuracy)}</td>
+                    <td className="py-2 px-2">{fmt(e['1800+']?.accuracy)}</td>
+                    <td className="py-2 px-2 text-emerald-300">{fmt(c['human']?.detection_accuracy)}</td>
+                    <td className="py-2 px-2 text-sky-300">{fmt(c['full']?.detection_accuracy)}</td>
+                    <td className="py-2 px-2 text-amber-300">{fmt(c['selective']?.detection_accuracy)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="lg:col-span-5 rounded-xl bg-[#211f1c] border border-stone-800 p-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400 mb-3">
+            Accuracy by Elo Bracket (%)
+          </h3>
+          <div className="h-60 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={eloSliceChartData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#2e2b27" />
+                <XAxis dataKey="name" stroke="#a8a29e" tick={{ fontSize: 9 }} />
+                <YAxis domain={[60, 100]} stroke="#a8a29e" tick={{ fontSize: 10 }} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#1c1a17',
+                    borderColor: '#44403c',
+                    fontSize: '12px',
+                  }}
+                />
+                <Legend wrapperStyle={{ fontSize: '11px' }} />
+                <Bar dataKey="<1400" fill="#10b981" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="1400-1800" fill="#38bdf8" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="1800+" fill="#f59e0b" radius={[3, 3, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
       </div>
 
       {/* Interactive Recharts Comparison + Top Features */}
@@ -248,10 +331,12 @@ export const ModelComparisonTab: React.FC = () => {
             </div>
             <div className="flex flex-wrap gap-2 text-xs">
               <span className="px-2.5 py-1 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">
-                Optimal k={summary.unsupervised_kmeans.optimal_k} (Silhouette={summary.unsupervised_kmeans.optimal_silhouette_test.toFixed(3)})
+                Optimal k={summary.unsupervised_kmeans.optimal_k} (Silhouette=
+                {summary.unsupervised_kmeans.optimal_silhouette_test.toFixed(3)})
               </span>
               <span className="px-2.5 py-1 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30">
-                k=2 ARI={summary.unsupervised_kmeans.ari_k2.toFixed(3)} • NMI={summary.unsupervised_kmeans.nmi_k2.toFixed(3)}
+                k=2 ARI={summary.unsupervised_kmeans.ari_k2.toFixed(3)} • NMI=
+                {summary.unsupervised_kmeans.nmi_k2.toFixed(3)}
               </span>
             </div>
           </div>
@@ -287,21 +372,51 @@ export const ModelComparisonTab: React.FC = () => {
         </div>
       )}
 
-      {/* Report Plots Gallery */}
+      {/* Report Plots Gallery (Click to Zoom Lightbox) */}
       {summary.plots.length > 0 && (
         <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400 mb-3">
-            Generated Lab Report Figures (ROC, Confusion Matrices, Decision Tree, SHAP)
+            Generated Lab Report Figures (Click Any Plot to Zoom)
           </h3>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {summary.plots.map((src) => (
-              <div
+              <button
                 key={src}
-                className="rounded-lg overflow-hidden border border-stone-800 bg-[#161512] p-2"
+                onClick={() => setZoomPlot(src)}
+                className="group relative rounded-lg overflow-hidden border border-stone-800 bg-[#161512] p-2 text-left cursor-pointer hover:border-emerald-500/60 transition"
               >
                 <img src={src} alt={src} className="w-full h-auto rounded" loading="lazy" />
-              </div>
+                <span className="absolute top-3 right-3 p-1.5 rounded-lg bg-black/70 text-stone-200 opacity-0 group-hover:opacity-100 transition">
+                  <ZoomIn className="w-4 h-4" />
+                </span>
+              </button>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Lightbox Modal */}
+      {zoomPlot && (
+        <div
+          onClick={() => setZoomPlot(null)}
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-6xl w-full bg-[#1b1a17] border border-stone-700 rounded-xl p-3 shadow-2xl"
+          >
+            <button
+              onClick={() => setZoomPlot(null)}
+              className="absolute top-3 right-3 p-2 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-200 cursor-pointer"
+              title="Close (Esc)"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <img
+              src={zoomPlot}
+              alt={zoomPlot}
+              className="w-full max-h-[85vh] object-contain rounded"
+            />
           </div>
         </div>
       )}

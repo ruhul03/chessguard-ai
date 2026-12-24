@@ -1,21 +1,42 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, Move } from 'chess.js';
+import type { Square } from 'chess.js';
 import { Chessboard } from 'react-chessboard';
 import type { Arrow } from 'react-chessboard';
 import {
   Bot,
+  Camera,
+  Check,
   ChevronFirst,
   ChevronLast,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Cpu,
+  Download,
   Eye,
   EyeOff,
+  Flag,
   FlipVertical,
+  Handshake,
   RotateCcw,
+  ShieldCheck,
+  Undo2,
+  Upload,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { EvalBar, formatEvalLabel } from './EvalBar';
 import type { LiveEvalPayload } from '../types';
+import {
+  classifyWinDrop,
+  computeMaterialAndCaptures,
+  countPositionRepetitions,
+  playChessSound,
+  QUALITY_BADGE_STYLES,
+  renderBoardToPngBlob,
+} from '../utils/chessHelpers';
+import type { MoveQuality } from '../utils/chessHelpers';
 
 const ARROW_COLORS = [
   'rgba(16, 185, 129, 0.88)', // #1 Emerald
@@ -26,22 +47,42 @@ const ARROW_COLORS = [
 interface HistoryEntry {
   fen: string;
   san: string;
+  uci: string;
   from: string;
   to: string;
+  quality?: MoveQuality;
 }
 
-export const LiveBoardTab: React.FC = () => {
+interface PendingPromotion {
+  from: string;
+  to: string;
+  color: 'w' | 'b';
+}
+
+interface LiveBoardTabProps {
+  onSendToDetector?: (pgn: string) => void;
+}
+
+export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({ onSendToDetector }) => {
+  const [startFen, setStartFen] = useState<string>(() => new Chess().fen());
   const [game, setGame] = useState<Chess>(() => new Chess());
   const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [viewIndex, setViewIndex] = useState<number>(-1); // -1 means live latest
+  const [viewIndex, setViewIndex] = useState<number>(-1); // -1 = latest, -2 = initial start
   const [orientation, setOrientation] = useState<'white' | 'black'>('white');
   const [showArrows, setShowArrows] = useState<boolean>(true);
+  const [muted, setMuted] = useState<boolean>(false);
   const [playVsBot, setPlayVsBot] = useState<boolean>(false);
   const [botElo, setBotElo] = useState<number>(1500);
   const [botColor, setBotColor] = useState<'w' | 'b'>('b');
   const [botThinking, setBotThinking] = useState<boolean>(false);
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
+  const [pendingPromotion, setPendingPromotion] = useState<PendingPromotion | null>(null);
+  const [manualOutcome, setManualOutcome] = useState<string | null>(null);
   const [fenInput, setFenInput] = useState<string>('');
+  const [pgnInput, setPgnInput] = useState<string>('');
+  const [showPgnLoader, setShowPgnLoader] = useState<boolean>(false);
+  const [ioStatus, setIoStatus] = useState<string | null>(null);
+  const [copiedType, setCopiedType] = useState<'fen' | 'pgn' | 'png' | null>(null);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
   const [liveEval, setLiveEval] = useState<LiveEvalPayload>({
     fen: new Chess().fen(),
@@ -52,20 +93,56 @@ export const LiveBoardTab: React.FC = () => {
     lines: [],
   });
 
+  const evalCacheRef = useRef<Map<string, LiveEvalPayload>>(new Map());
   const wsRef = useRef<WebSocket | null>(null);
 
-  const displayedEntry = useMemo(() => {
-    if (history.length === 0) return null;
-    if (viewIndex === -1 || viewIndex >= history.length) return history[history.length - 1];
-    if (viewIndex < -1) return null;
-    return history[viewIndex];
-  }, [history, viewIndex]);
+  const activeIdx = useMemo(() => {
+    if (history.length === 0) return -2;
+    if (viewIndex === -1 || viewIndex >= history.length) return history.length - 1;
+    return viewIndex;
+  }, [history.length, viewIndex]);
 
-  const currentFen = useMemo(() => {
-    if (history.length === 0 || viewIndex === -2) return new Chess().fen();
-    if (viewIndex === -1 || viewIndex >= history.length) return game.fen();
-    return history[viewIndex]?.fen ?? game.fen();
-  }, [game, history, viewIndex]);
+  const displayedEntry = useMemo(() => {
+    if (activeIdx < 0) return null;
+    return history[activeIdx] ?? null;
+  }, [history, activeIdx]);
+
+  // Reconstruct full Chess instance with complete move history up to activeIdx
+  const displayedBoard = useMemo(() => {
+    const b = new Chess(startFen);
+    if (activeIdx >= 0) {
+      for (let i = 0; i <= activeIdx && i < history.length; i++) {
+        const uci = history[i].uci;
+        try {
+          b.move({
+            from: uci.slice(0, 2),
+            to: uci.slice(2, 4),
+            promotion: uci[4] || undefined,
+          });
+        } catch {
+          break;
+        }
+      }
+    }
+    return b;
+  }, [activeIdx, history, startFen]);
+
+  const currentFen = useMemo(() => displayedBoard.fen(), [displayedBoard]);
+
+  const repetitionCount = useMemo(() => {
+    const sliceFens = activeIdx >= 0 ? history.slice(0, activeIdx + 1).map((h) => h.fen) : [];
+    return countPositionRepetitions(startFen, sliceFens);
+  }, [activeIdx, history, startFen]);
+
+  const halfMoveClock = useMemo(() => {
+    const parts = currentFen.split(' ');
+    return Number(parts[4] ?? '0') || 0;
+  }, [currentFen]);
+
+  const isGameEnded = useMemo(
+    () => Boolean(manualOutcome) || displayedBoard.isGameOver(),
+    [displayedBoard, manualOutcome]
+  );
 
   // Connect WebSocket for real-time Stockfish suggestions & WDL
   useEffect(() => {
@@ -88,6 +165,7 @@ export const LiveBoardTab: React.FC = () => {
         try {
           const payload: LiveEvalPayload = JSON.parse(evt.data);
           if (!payload.error) {
+            evalCacheRef.current.set(payload.fen, payload);
             setLiveEval(payload);
           }
         } catch {
@@ -119,11 +197,163 @@ export const LiveBoardTab: React.FC = () => {
     }
   }, [currentFen]);
 
+  // Keyboard arrow navigation
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setViewIndex((prev) => {
+          if (history.length === 0) return -1;
+          const cur = prev === -1 ? history.length - 1 : prev;
+          return cur <= 0 ? -2 : cur - 1;
+        });
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setViewIndex((prev) => {
+          if (history.length === 0 || prev === -1) return -1;
+          if (prev === -2) return 0;
+          return prev + 1 >= history.length - 1 ? -1 : prev + 1;
+        });
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        setViewIndex(-2);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        setViewIndex(-1);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [history.length]);
+
+  const executeMove = useCallback(
+    (sourceSquare: string, targetSquare: string, promotionPiece: string = 'q'): boolean => {
+      if (manualOutcome && (viewIndex === -1 || viewIndex === history.length - 1)) {
+        return false;
+      }
+      if (playVsBot && viewIndex !== -1 && viewIndex !== history.length - 1) {
+        return false;
+      }
+
+      // Replay full move history onto baseChess so repetition/50-move history stays intact
+      const baseChess = new Chess(startFen);
+      const prefix =
+        activeIdx === -2
+          ? []
+          : activeIdx >= 0
+            ? history.slice(0, activeIdx + 1)
+            : history;
+      for (const h of prefix) {
+        baseChess.move({
+          from: h.uci.slice(0, 2),
+          to: h.uci.slice(2, 4),
+          promotion: h.uci[4] || undefined,
+        });
+      }
+
+      if (baseChess.isGameOver()) return false;
+      if (playVsBot && baseChess.turn() === botColor) return false;
+
+      const baseFen = baseChess.fen();
+      const preEval =
+        evalCacheRef.current.get(baseFen) ?? (liveEval.fen === baseFen ? liveEval : null);
+      const moverTurn = baseChess.turn();
+
+      let mv: Move | null = null;
+      try {
+        mv = baseChess.move({ from: sourceSquare, to: targetSquare, promotion: promotionPiece });
+      } catch {
+        return false;
+      }
+      if (!mv) return false;
+
+      let moveQuality: MoveQuality | undefined;
+      if (preEval && preEval.lines.length > 0) {
+        const uciPlayed = mv.from + mv.to + (mv.promotion ?? '');
+        const bestLine = preEval.lines[0];
+        const isTop1 = bestLine.uci === uciPlayed;
+        if (isTop1) {
+          moveQuality = 'Best';
+        } else {
+          const matchedLine = preEval.lines.find((l) => l.uci === uciPlayed);
+          if (matchedLine) {
+            const bestWp =
+              moverTurn === 'w'
+                ? (bestLine.win_pct_white + 0.5 * bestLine.draw_pct) / 100
+                : (bestLine.loss_pct_white + 0.5 * bestLine.draw_pct) / 100;
+            const playedWp =
+              moverTurn === 'w'
+                ? (matchedLine.win_pct_white + 0.5 * matchedLine.draw_pct) / 100
+                : (matchedLine.loss_pct_white + 0.5 * matchedLine.draw_pct) / 100;
+            moveQuality = classifyWinDrop(Math.max(0, bestWp - playedWp), false);
+          }
+        }
+      }
+
+      if (baseChess.isGameOver()) {
+        playChessSound('gameover', muted);
+      } else if (baseChess.inCheck()) {
+        playChessSound('check', muted);
+      } else if (mv.flags.includes('k') || mv.flags.includes('q')) {
+        playChessSound('castle', muted);
+      } else if (mv.captured) {
+        playChessSound('capture', muted);
+      } else {
+        playChessSound('move', muted);
+      }
+
+      const newEntry: HistoryEntry = {
+        fen: baseChess.fen(),
+        san: mv.san,
+        uci: mv.from + mv.to + (mv.promotion ?? ''),
+        from: mv.from,
+        to: mv.to,
+        quality: moveQuality,
+      };
+
+      setManualOutcome(null);
+      setGame(baseChess);
+      setHistory([...prefix, newEntry]);
+      setViewIndex(-1);
+      setSelectedSquare(null);
+      setPendingPromotion(null);
+      return true;
+    },
+    [activeIdx, botColor, history, liveEval, manualOutcome, muted, playVsBot, startFen, viewIndex]
+  );
+
+  const tryMoveOrPromptPromotion = useCallback(
+    (sourceSquare: string, targetSquare: string): boolean => {
+      const board = new Chess(currentFen);
+      const piece = board.get(sourceSquare as Square);
+      const isPawn = piece?.type === 'p';
+      const targetRank = targetSquare[1];
+      const isPromotionRank =
+        (piece?.color === 'w' && targetRank === '8') ||
+        (piece?.color === 'b' && targetRank === '1');
+
+      if (isPawn && isPromotionRank) {
+        const legalMoves = board.moves({ square: sourceSquare as Square, verbose: true });
+        const canPromote = legalMoves.some(
+          (m) => m.to === targetSquare && m.promotion !== undefined
+        );
+        if (canPromote && piece) {
+          setPendingPromotion({ from: sourceSquare, to: targetSquare, color: piece.color });
+          return false;
+        }
+      }
+      return executeMove(sourceSquare, targetSquare, 'q');
+    },
+    [currentFen, executeMove]
+  );
+
   // Trigger Stockfish bot move when playing vs bot
   useEffect(() => {
     if (!playVsBot) return;
     if (viewIndex !== -1) return;
-    if (game.isGameOver()) return;
+    if (manualOutcome || game.isGameOver()) return;
     if (game.turn() !== botColor) return;
 
     let cancelled = false;
@@ -136,17 +366,35 @@ export const LiveBoardTab: React.FC = () => {
       .then((r) => r.json())
       .then((data) => {
         if (cancelled || !data.move) return;
-        const next = new Chess(game.fen());
+        const next = new Chess(startFen);
+        for (const h of history) {
+          next.move({
+            from: h.uci.slice(0, 2),
+            to: h.uci.slice(2, 4),
+            promotion: h.uci[4] || undefined,
+          });
+        }
         const mv = next.move({
           from: data.move.uci.slice(0, 2),
           to: data.move.uci.slice(2, 4),
           promotion: data.move.uci[4] || 'q',
         });
         if (mv) {
+          if (next.isGameOver()) playChessSound('gameover', muted);
+          else if (next.inCheck()) playChessSound('check', muted);
+          else if (mv.captured) playChessSound('capture', muted);
+          else playChessSound('move', muted);
+
           setGame(next);
           setHistory((prev) => [
             ...prev,
-            { fen: next.fen(), san: mv.san, from: mv.from, to: mv.to },
+            {
+              fen: next.fen(),
+              san: mv.san,
+              uci: mv.from + mv.to + (mv.promotion ?? ''),
+              from: mv.from,
+              to: mv.to,
+            },
           ]);
         }
       })
@@ -158,70 +406,140 @@ export const LiveBoardTab: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [playVsBot, botColor, botElo, game, viewIndex]);
-
-  const tryMove = useCallback(
-    (sourceSquare: string, targetSquare: string): boolean => {
-      if (viewIndex !== -1 && viewIndex !== history.length - 1) {
-        return false;
-      }
-      if (playVsBot && game.turn() === botColor) {
-        return false;
-      }
-
-      const next = new Chess(game.fen());
-      let mv: Move | null = null;
-      try {
-        mv = next.move({ from: sourceSquare, to: targetSquare, promotion: 'q' });
-      } catch {
-        return false;
-      }
-      if (!mv) return false;
-
-      setGame(next);
-      setHistory((prev) => [
-        ...prev,
-        { fen: next.fen(), san: mv.san, from: mv.from, to: mv.to },
-      ]);
-      setViewIndex(-1);
-      setSelectedSquare(null);
-      return true;
-    },
-    [game, history.length, playVsBot, botColor, viewIndex]
-  );
+  }, [playVsBot, botColor, botElo, game, history, manualOutcome, muted, startFen, viewIndex]);
 
   const onSquareClick = ({ square }: { square: string }) => {
     if (selectedSquare && selectedSquare !== square) {
-      const moved = tryMove(selectedSquare, square);
+      const moved = tryMoveOrPromptPromotion(selectedSquare, square);
       if (moved) return;
     }
-    const boardPiece = new Chess(currentFen).get(square as never);
-    if (boardPiece) {
-      setSelectedSquare(square);
+    if (isGameEnded) {
+      setSelectedSquare(null);
+      return;
+    }
+    const board = new Chess(currentFen);
+    const boardPiece = board.get(square as Square);
+    if (boardPiece && boardPiece.color === board.turn()) {
+      setSelectedSquare((prev) => (prev === square ? null : square));
     } else {
       setSelectedSquare(null);
     }
   };
 
+  const undoLastMove = () => {
+    if (history.length === 0) return;
+    const stepsBack = playVsBot && history.length >= 2 && game.turn() !== botColor ? 2 : 1;
+    const nextHistory = history.slice(0, Math.max(0, history.length - stepsBack));
+    const rebuilt = new Chess(startFen);
+    for (const h of nextHistory) {
+      rebuilt.move({
+        from: h.uci.slice(0, 2),
+        to: h.uci.slice(2, 4),
+        promotion: h.uci[4] || undefined,
+      });
+    }
+    setManualOutcome(null);
+    setGame(rebuilt);
+    setHistory(nextHistory);
+    setViewIndex(-1);
+    setSelectedSquare(null);
+  };
+
   const resetBoard = () => {
     const fresh = new Chess();
+    setStartFen(fresh.fen());
     setGame(fresh);
     setHistory([]);
     setViewIndex(-1);
     setSelectedSquare(null);
+    setPendingPromotion(null);
+    setManualOutcome(null);
+    setIoStatus(null);
   };
 
   const loadFen = () => {
     if (!fenInput.trim()) return;
     try {
       const loaded = new Chess(fenInput.trim());
+      setStartFen(loaded.fen());
       setGame(loaded);
       setHistory([]);
       setViewIndex(-1);
       setSelectedSquare(null);
+      setManualOutcome(null);
+      setIoStatus('Loaded custom FEN.');
     } catch {
-      alert('Invalid FEN string.');
+      setIoStatus('Invalid FEN string.');
     }
+  };
+
+  const loadPgnIntoBoard = (rawPgn: string) => {
+    if (!rawPgn.trim()) return;
+    try {
+      const parsed = new Chess();
+      parsed.loadPgn(rawPgn.trim());
+      const verboseMoves = parsed.history({ verbose: true });
+      const initialFen = parsed.header().FEN || new Chess().fen();
+      const replay = new Chess(initialFen);
+      const entries: HistoryEntry[] = [];
+      for (const mv of verboseMoves) {
+        const applied = replay.move(mv);
+        entries.push({
+          fen: replay.fen(),
+          san: applied.san,
+          uci: applied.from + applied.to + (applied.promotion ?? ''),
+          from: applied.from,
+          to: applied.to,
+        });
+      }
+      setStartFen(initialFen);
+      setGame(replay);
+      setHistory(entries);
+      setViewIndex(-1);
+      setManualOutcome(null);
+      setSelectedSquare(null);
+      setShowPgnLoader(false);
+      setIoStatus(`Loaded PGN (${entries.length} plies).`);
+    } catch {
+      setIoStatus('Could not parse PGN.');
+    }
+  };
+
+  const handlePgnFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setPgnInput(reader.result);
+        loadPgnIntoBoard(reader.result);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const fullPgnText = useMemo(() => {
+    const b = new Chess(startFen);
+    for (const h of history) {
+      try {
+        b.move({
+          from: h.uci.slice(0, 2),
+          to: h.uci.slice(2, 4),
+          promotion: h.uci[4] || undefined,
+        });
+      } catch {
+        break;
+      }
+    }
+    return b.pgn();
+  }, [history, startFen]);
+
+  const copyText = (kind: 'fen' | 'pgn') => {
+    const text = kind === 'fen' ? currentFen : displayedBoard.pgn() || fullPgnText;
+    navigator.clipboard.writeText(text).then(() => {
+      setCopiedType(kind);
+      setTimeout(() => setCopiedType(null), 1500);
+    });
   };
 
   const arrows: Arrow[] = useMemo(() => {
@@ -233,21 +551,100 @@ export const LiveBoardTab: React.FC = () => {
     }));
   }, [showArrows, liveEval.lines]);
 
+  const handleCopyBoardPng = async () => {
+    try {
+      const blob = await renderBoardToPngBlob({
+        fen: currentFen,
+        orientation,
+        lastMove: displayedEntry ? { from: displayedEntry.from, to: displayedEntry.to } : null,
+        arrows,
+      });
+      if (navigator.clipboard && 'write' in navigator.clipboard && typeof ClipboardItem !== 'undefined') {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        setCopiedType('png');
+        setIoStatus('Copied board PNG image to clipboard!');
+        setTimeout(() => setCopiedType(null), 1800);
+      } else {
+        await handleDownloadBoardPng();
+      }
+    } catch {
+      await handleDownloadBoardPng();
+    }
+  };
+
+  const handleDownloadBoardPng = async () => {
+    const blob = await renderBoardToPngBlob({
+      fen: currentFen,
+      orientation,
+      lastMove: displayedEntry ? { from: displayedEntry.from, to: displayedEntry.to } : null,
+      arrows,
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `chessguard-board-move-${activeIdx + 1}.png`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setIoStatus('Saved board PNG image.');
+  };
+
+  const handleClaimOrAgreeDraw = () => {
+    if (displayedBoard.isThreefoldRepetition()) {
+      setManualOutcome('Draw by Threefold Repetition');
+    } else if (displayedBoard.isDrawByFiftyMoves()) {
+      setManualOutcome('Draw by 50-Move Rule');
+    } else {
+      setManualOutcome('Draw by Agreement');
+    }
+    playChessSound('gameover', muted);
+  };
+
+  const handleResign = () => {
+    const loser = displayedBoard.turn() === 'w' ? 'White' : 'Black';
+    const winner = loser === 'White' ? 'Black' : 'White';
+    setManualOutcome(`${loser} resigned — ${winner} wins`);
+    playChessSound('gameover', muted);
+  };
+
   const squareStyles = useMemo(() => {
     const styles: Record<string, React.CSSProperties> = {};
     if (displayedEntry) {
       styles[displayedEntry.from] = { backgroundColor: 'rgba(255, 255, 0, 0.25)' };
       styles[displayedEntry.to] = { backgroundColor: 'rgba(255, 255, 0, 0.35)' };
     }
-    if (selectedSquare) {
-      styles[selectedSquare] = { backgroundColor: 'rgba(16, 185, 129, 0.4)' };
+    if (selectedSquare && !isGameEnded) {
+      styles[selectedSquare] = { backgroundColor: 'rgba(16, 185, 129, 0.45)' };
+      const board = new Chess(currentFen);
+      const legal = board.moves({ square: selectedSquare as Square, verbose: true });
+      for (const mv of legal) {
+        if (mv.captured) {
+          styles[mv.to] = {
+            ...styles[mv.to],
+            backgroundImage:
+              'radial-gradient(circle, transparent 58%, rgba(16, 185, 129, 0.65) 60%, rgba(16, 185, 129, 0.65) 74%, transparent 76%)',
+          };
+        } else {
+          styles[mv.to] = {
+            ...styles[mv.to],
+            backgroundImage:
+              'radial-gradient(circle, rgba(20, 20, 20, 0.28) 22%, transparent 24%)',
+          };
+        }
+      }
     }
     return styles;
-  }, [displayedEntry, selectedSquare]);
+  }, [currentFen, displayedEntry, isGameEnded, selectedSquare]);
 
-  // Group history into move pairs for clean display
+  const material = useMemo(() => computeMaterialAndCaptures(currentFen), [currentFen]);
+
   const movePairs = useMemo(() => {
-    const pairs: { moveNumber: number; white?: HistoryEntry; black?: HistoryEntry; wIdx: number; bIdx: number }[] = [];
+    const pairs: {
+      moveNumber: number;
+      white?: HistoryEntry;
+      black?: HistoryEntry;
+      wIdx: number;
+      bIdx: number;
+    }[] = [];
     for (let i = 0; i < history.length; i += 2) {
       pairs.push({
         moveNumber: Math.floor(i / 2) + 1,
@@ -261,50 +658,153 @@ export const LiveBoardTab: React.FC = () => {
   }, [history]);
 
   const gameStatus = useMemo(() => {
-    const b = new Chess(currentFen);
-    if (b.isCheckmate()) return `Checkmate — ${b.turn() === 'w' ? 'Black' : 'White'} wins!`;
-    if (b.isStalemate()) return 'Draw by stalemate';
-    if (b.isDraw()) return 'Draw';
-    if (b.inCheck()) return `${b.turn() === 'w' ? 'White' : 'Black'} is in check`;
-    return `${b.turn() === 'w' ? 'White' : 'Black'} to move`;
-  }, [currentFen]);
+    if (manualOutcome) return manualOutcome;
+    if (displayedBoard.isCheckmate()) {
+      return `Checkmate — ${displayedBoard.turn() === 'w' ? 'Black' : 'White'} wins!`;
+    }
+    if (displayedBoard.isThreefoldRepetition()) return 'Draw by Threefold Repetition';
+    if (displayedBoard.isDrawByFiftyMoves()) return 'Draw by 50-Move Rule';
+    if (displayedBoard.isInsufficientMaterial()) return 'Draw by Insufficient Material';
+    if (displayedBoard.isStalemate()) return 'Draw by Stalemate';
+    if (displayedBoard.isDraw()) return 'Draw';
+    if (displayedBoard.inCheck()) {
+      return `${displayedBoard.turn() === 'w' ? 'White' : 'Black'} is in check`;
+    }
+    return `${displayedBoard.turn() === 'w' ? 'White' : 'Black'} to move`;
+  }, [displayedBoard, manualOutcome]);
+
+  const topSide = orientation === 'white' ? 'black' : 'white';
+  const bottomSide = orientation === 'white' ? 'white' : 'black';
+
+  const renderPlayerBar = (side: 'white' | 'black') => {
+    const isBotSide =
+      playVsBot &&
+      ((side === 'white' && botColor === 'w') || (side === 'black' && botColor === 'b'));
+    const label = isBotSide ? `Stockfish (${botElo})` : side === 'white' ? 'White' : 'Black';
+    const captured = side === 'white' ? material.whiteCaptured : material.blackCaptured;
+    const lead =
+      side === 'white'
+        ? material.whiteAdvantage > 0
+          ? material.whiteAdvantage
+          : 0
+        : material.whiteAdvantage < 0
+          ? -material.whiteAdvantage
+          : 0;
+
+    return (
+      <div className="w-full max-w-[490px] flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#211f1c] border border-stone-800 text-xs">
+        <div className="flex items-center gap-2">
+          <span
+            className={`w-3 h-3 rounded-sm border ${
+              side === 'white' ? 'bg-stone-100 border-stone-300' : 'bg-stone-950 border-stone-600'
+            }`}
+          />
+          <span className="font-semibold text-stone-100">{label}</span>
+        </div>
+        <div className="flex items-center gap-1.5 text-sm leading-none text-stone-300">
+          <span className="tracking-tight">{captured.join('')}</span>
+          {lead > 0 && <span className="text-[11px] font-bold text-stone-400">+{lead}</span>}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      {/* Left: Eval Bar + Chessboard */}
+      {/* Left: Eval Bar + Player Bars + Chessboard */}
       <div className="lg:col-span-7 flex flex-col items-center">
-        <div className="flex items-start gap-3 sm:gap-4 w-full justify-center">
+        <div className="flex items-stretch gap-3 sm:gap-4 w-full justify-center">
           <EvalBar
             cpWhite={liveEval.cp_white}
             mateWhite={liveEval.mate_white}
             wdlWhite={liveEval.wdl_white}
             orientation={orientation}
           />
-          <div className="w-full max-w-[490px] aspect-square rounded-lg overflow-hidden shadow-2xl border border-stone-700/80">
-            <Chessboard
-              options={{
-                position: currentFen,
-                boardOrientation: orientation,
-                arrows,
-                squareStyles,
-                allowDrawingArrows: true,
-                clearArrowsOnPositionChange: false,
-                darkSquareStyle: { backgroundColor: '#739552' },
-                lightSquareStyle: { backgroundColor: '#ebecd0' },
-                onPieceDrop: ({ sourceSquare, targetSquare }) =>
-                  targetSquare ? tryMove(sourceSquare, targetSquare) : false,
-                onSquareClick,
-              }}
-            />
+          <div className="flex flex-col items-center gap-2 w-full max-w-[490px]">
+            {renderPlayerBar(topSide)}
+
+            <div className="relative w-full aspect-square rounded-lg overflow-hidden shadow-2xl border border-stone-700/80">
+              <Chessboard
+                options={{
+                  position: currentFen,
+                  boardOrientation: orientation,
+                  arrows,
+                  squareStyles,
+                  allowDrawingArrows: true,
+                  clearArrowsOnPositionChange: false,
+                  darkSquareStyle: { backgroundColor: '#739552' },
+                  lightSquareStyle: { backgroundColor: '#ebecd0' },
+                  onPieceDrop: ({ sourceSquare, targetSquare }) =>
+                    targetSquare ? tryMoveOrPromptPromotion(sourceSquare, targetSquare) : false,
+                  onSquareClick,
+                }}
+              />
+
+              {/* Promotion Chooser Overlay */}
+              {pendingPromotion && (
+                <div className="absolute inset-0 bg-black/60 backdrop-blur-[1px] flex items-center justify-center z-20">
+                  <div className="bg-[#211f1c] border border-stone-700 rounded-xl p-4 shadow-2xl text-center">
+                    <div className="text-xs font-semibold text-stone-300 mb-3">
+                      Choose Promotion Piece
+                    </div>
+                    <div className="flex gap-2">
+                      {(
+                        [
+                          { key: 'q', glyph: pendingPromotion.color === 'w' ? '♕' : '♛', label: 'Queen' },
+                          { key: 'r', glyph: pendingPromotion.color === 'w' ? '♖' : '♜', label: 'Rook' },
+                          { key: 'b', glyph: pendingPromotion.color === 'w' ? '♗' : '♝', label: 'Bishop' },
+                          { key: 'n', glyph: pendingPromotion.color === 'w' ? '♘' : '♞', label: 'Knight' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.key}
+                          onClick={() =>
+                            executeMove(pendingPromotion.from, pendingPromotion.to, opt.key)
+                          }
+                          className="w-14 h-14 rounded-lg bg-[#161512] hover:bg-emerald-600/30 border border-stone-700 hover:border-emerald-500 flex flex-col items-center justify-center cursor-pointer transition"
+                          title={opt.label}
+                        >
+                          <span className="text-2xl leading-none">{opt.glyph}</span>
+                          <span className="text-[10px] text-stone-400 mt-1">{opt.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {renderPlayerBar(bottomSide)}
           </div>
         </div>
 
+        {/* Draw / Repetition Alerts */}
+        {(repetitionCount >= 2 || halfMoveClock >= 20 || isGameEnded) && (
+          <div className="mt-3 w-full max-w-[540px] flex flex-wrap items-center justify-center gap-2 text-xs">
+            {isGameEnded && (
+              <span className="px-3 py-1 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-200 font-semibold">
+                {gameStatus}
+              </span>
+            )}
+            {!isGameEnded && repetitionCount === 2 && (
+              <span className="px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300">
+                Position repeated 2× (1 more triggers Threefold Repetition)
+              </span>
+            )}
+            {!isGameEnded && halfMoveClock >= 20 && (
+              <span className="px-3 py-1 rounded-full bg-stone-800 border border-stone-700 text-stone-300">
+                50-Move Clock: {Math.floor(halfMoveClock / 2)} / 50 moves ({halfMoveClock} plies)
+              </span>
+            )}
+          </div>
+        )}
+
         {/* Navigation & Board Controls */}
-        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
           <button
             onClick={() => setViewIndex(-2)}
             className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-stone-200 cursor-pointer"
-            title="Start position"
+            title="Start position (Home)"
           >
             <ChevronFirst className="w-4 h-4" />
           </button>
@@ -317,7 +817,7 @@ export const LiveBoardTab: React.FC = () => {
               })
             }
             className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-stone-200 cursor-pointer"
-            title="Previous move"
+            title="Previous move (Left Arrow)"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
@@ -330,47 +830,78 @@ export const LiveBoardTab: React.FC = () => {
               })
             }
             className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-stone-200 cursor-pointer"
-            title="Next move"
+            title="Next move (Right Arrow)"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
           <button
             onClick={() => setViewIndex(-1)}
             className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-stone-200 cursor-pointer"
-            title="Latest move"
+            title="Latest move (End)"
           >
             <ChevronLast className="w-4 h-4" />
           </button>
 
-          <div className="h-5 w-px bg-stone-700 mx-1" />
+          <div className="h-5 w-px bg-stone-700 mx-0.5" />
 
           <button
+            onClick={undoLastMove}
+            disabled={history.length === 0}
+            className="flex items-center gap-1 px-2.5 py-2 rounded-lg bg-[#262421] hover:bg-stone-700 disabled:opacity-40 border border-stone-700 text-xs font-medium cursor-pointer"
+            title="Undo last move"
+          >
+            <Undo2 className="w-3.5 h-3.5" /> Undo
+          </button>
+          <button
             onClick={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-xs font-medium cursor-pointer"
+            className="flex items-center gap-1 px-2.5 py-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-xs font-medium cursor-pointer"
           >
             <FlipVertical className="w-3.5 h-3.5" /> Flip
           </button>
           <button
             onClick={() => setShowArrows((s) => !s)}
-            className={`flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer ${
+            className={`flex items-center gap-1 px-2.5 py-2 rounded-lg border text-xs font-medium cursor-pointer ${
               showArrows
                 ? 'bg-emerald-600/20 border-emerald-500/60 text-emerald-300'
                 : 'bg-[#262421] border-stone-700 text-stone-300'
             }`}
           >
             {showArrows ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-            Best Arrows
+            Arrows
+          </button>
+          <button
+            onClick={handleClaimOrAgreeDraw}
+            disabled={isGameEnded || history.length === 0}
+            className="flex items-center gap-1 px-2.5 py-2 rounded-lg bg-[#262421] hover:bg-stone-700 disabled:opacity-40 border border-stone-700 text-xs font-medium cursor-pointer"
+            title="Offer / Claim Draw"
+          >
+            <Handshake className="w-3.5 h-3.5" /> Draw
+          </button>
+          <button
+            onClick={handleResign}
+            disabled={isGameEnded || history.length === 0}
+            className="flex items-center gap-1 px-2.5 py-2 rounded-lg bg-[#262421] hover:bg-red-500/20 disabled:opacity-40 border border-stone-700 text-xs font-medium cursor-pointer"
+            title="Resign current side"
+          >
+            <Flag className="w-3.5 h-3.5" /> Resign
+          </button>
+          <button
+            onClick={() => setMuted((m) => !m)}
+            className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-stone-200 cursor-pointer"
+            title={muted ? 'Unmute sounds' : 'Mute sounds'}
+          >
+            {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
           </button>
           <button
             onClick={resetBoard}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-xs font-medium cursor-pointer"
+            className="flex items-center gap-1 px-2.5 py-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-xs font-medium cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" /> Reset
           </button>
         </div>
       </div>
 
-      {/* Right: Stockfish Live Suggestions + WDL + Play vs Bot + Move List */}
+      {/* Right: Stockfish Live Suggestions + WDL + Play vs Bot + Move List & Export */}
       <div className="lg:col-span-5 flex flex-col gap-4">
         {/* Live Engine Card */}
         <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 shadow-lg">
@@ -381,15 +912,26 @@ export const LiveBoardTab: React.FC = () => {
                 Stockfish Real-Time Engine
               </h3>
             </div>
-            <span
-              className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
-                wsConnected
-                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-              }`}
-            >
-              {wsConnected ? 'Live WebSocket' : 'Connecting...'}
-            </span>
+            <div className="flex items-center gap-2">
+              {displayedEntry?.quality && (
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                    QUALITY_BADGE_STYLES[displayedEntry.quality]
+                  }`}
+                >
+                  {displayedEntry.san}: {displayedEntry.quality}
+                </span>
+              )}
+              <span
+                className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+                  wsConnected
+                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                    : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                }`}
+              >
+                {wsConnected ? 'Live WebSocket' : 'Connecting...'}
+              </span>
+            </div>
           </div>
 
           {/* Win / Draw / Loss Visual Horizontal Bar */}
@@ -418,14 +960,18 @@ export const LiveBoardTab: React.FC = () => {
           {/* Top 3 Suggested Moves */}
           <div className="space-y-1.5">
             {liveEval.lines.length === 0 ? (
-              <div className="text-xs text-stone-500 py-2">
-                {gameStatus}
-              </div>
+              <div className="text-xs text-stone-500 py-2">{gameStatus}</div>
             ) : (
               liveEval.lines.map((line, idx) => (
                 <button
                   key={`${line.rank}-${line.uci}`}
-                  onClick={() => tryMove(line.uci.slice(0, 2), line.uci.slice(2, 4))}
+                  onClick={() =>
+                    executeMove(
+                      line.uci.slice(0, 2),
+                      line.uci.slice(2, 4),
+                      line.uci[4] || 'q'
+                    )
+                  }
                   className="w-full text-left flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg bg-[#191815] hover:bg-stone-800/80 border border-stone-800 transition cursor-pointer"
                 >
                   <span
@@ -494,7 +1040,9 @@ export const LiveBoardTab: React.FC = () => {
                     setOrientation('white');
                   }}
                   className={`px-2 py-1 rounded cursor-pointer ${
-                    botColor === 'b' ? 'bg-stone-100 text-stone-900 font-semibold' : 'bg-stone-800 text-stone-300'
+                    botColor === 'b'
+                      ? 'bg-stone-100 text-stone-900 font-semibold'
+                      : 'bg-stone-800 text-stone-300'
                   }`}
                 >
                   White
@@ -505,7 +1053,9 @@ export const LiveBoardTab: React.FC = () => {
                     setOrientation('black');
                   }}
                   className={`px-2 py-1 rounded cursor-pointer ${
-                    botColor === 'w' ? 'bg-stone-950 border border-stone-600 text-stone-100 font-semibold' : 'bg-stone-800 text-stone-300'
+                    botColor === 'w'
+                      ? 'bg-stone-950 border border-stone-600 text-stone-100 font-semibold'
+                      : 'bg-stone-800 text-stone-300'
                   }`}
                 >
                   Black
@@ -515,15 +1065,64 @@ export const LiveBoardTab: React.FC = () => {
           )}
         </div>
 
-        {/* Move History & FEN Loader */}
-        <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400 mb-2">
-            Move List
-          </h3>
-          <div className="max-h-48 overflow-y-auto text-sm space-y-1 pr-1">
+        {/* Move History & Copy / Import PGN, FEN, PNG */}
+        <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
+              Move List & Export
+            </h3>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                onClick={() => copyText('fen')}
+                className="flex items-center gap-1 px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-[11px] text-stone-300 cursor-pointer"
+                title="Copy current FEN"
+              >
+                {copiedType === 'fen' ? (
+                  <Check className="w-3 h-3 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
+                FEN
+              </button>
+              <button
+                onClick={() => copyText('pgn')}
+                disabled={history.length === 0}
+                className="flex items-center gap-1 px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 disabled:opacity-40 text-[11px] text-stone-300 cursor-pointer"
+                title="Copy game PGN"
+              >
+                {copiedType === 'pgn' ? (
+                  <Check className="w-3 h-3 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
+                PGN
+              </button>
+              <button
+                onClick={handleCopyBoardPng}
+                className="flex items-center gap-1 px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-[11px] text-stone-300 cursor-pointer"
+                title="Copy board screenshot as PNG"
+              >
+                {copiedType === 'png' ? (
+                  <Check className="w-3 h-3 text-emerald-400" />
+                ) : (
+                  <Camera className="w-3 h-3" />
+                )}
+                Copy PNG
+              </button>
+              <button
+                onClick={handleDownloadBoardPng}
+                className="flex items-center gap-1 px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-[11px] text-stone-300 cursor-pointer"
+                title="Download board PNG image"
+              >
+                <Download className="w-3 h-3" /> PNG
+              </button>
+            </div>
+          </div>
+
+          <div className="max-h-44 overflow-y-auto text-sm space-y-1 pr-1">
             {movePairs.length === 0 ? (
               <p className="text-xs text-stone-500 py-2">
-                Drag and drop pieces on the board (or click a suggested move above) to start analyzing.
+                Click or drag pieces on the board (or click a suggested move above) to start analyzing.
               </p>
             ) : (
               movePairs.map((pair) => (
@@ -531,24 +1130,30 @@ export const LiveBoardTab: React.FC = () => {
                   <span className="col-span-2 text-xs text-stone-500">{pair.moveNumber}.</span>
                   <button
                     onClick={() => setViewIndex(pair.wIdx)}
-                    className={`col-span-5 text-left px-2 py-1 rounded text-xs font-medium cursor-pointer ${
-                      (viewIndex === -1 ? history.length - 1 : viewIndex) === pair.wIdx
+                    className={`col-span-5 text-left px-2 py-1 rounded text-xs font-medium cursor-pointer flex items-center justify-between ${
+                      activeIdx === pair.wIdx
                         ? 'bg-emerald-600/30 text-emerald-200'
                         : 'hover:bg-stone-800 text-stone-200'
                     }`}
                   >
-                    {pair.white?.san}
+                    <span>{pair.white?.san}</span>
+                    {pair.white?.quality && (
+                      <span className="text-[9px] text-stone-400">{pair.white.quality}</span>
+                    )}
                   </button>
                   {pair.black && (
                     <button
                       onClick={() => setViewIndex(pair.bIdx)}
-                      className={`col-span-5 text-left px-2 py-1 rounded text-xs font-medium cursor-pointer ${
-                        (viewIndex === -1 ? history.length - 1 : viewIndex) === pair.bIdx
+                      className={`col-span-5 text-left px-2 py-1 rounded text-xs font-medium cursor-pointer flex items-center justify-between ${
+                        activeIdx === pair.bIdx
                           ? 'bg-emerald-600/30 text-emerald-200'
                           : 'hover:bg-stone-800 text-stone-200'
                       }`}
                     >
-                      {pair.black.san}
+                      <span>{pair.black.san}</span>
+                      {pair.black.quality && (
+                        <span className="text-[9px] text-stone-400">{pair.black.quality}</span>
+                      )}
                     </button>
                   )}
                 </div>
@@ -556,20 +1161,70 @@ export const LiveBoardTab: React.FC = () => {
             )}
           </div>
 
-          <div className="mt-3 pt-3 border-t border-stone-800 flex gap-2">
-            <input
-              type="text"
-              value={fenInput}
-              onChange={(e) => setFenInput(e.target.value)}
-              placeholder="Load custom FEN..."
-              className="flex-1 bg-[#161512] border border-stone-700 rounded-lg px-2.5 py-1.5 text-xs text-stone-200 focus:outline-none focus:border-emerald-500"
-            />
-            <button
-              onClick={loadFen}
-              className="px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-xs font-medium cursor-pointer"
-            >
-              Load FEN
-            </button>
+          <div className="pt-2 border-t border-stone-800 space-y-2">
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={fenInput}
+                onChange={(e) => setFenInput(e.target.value)}
+                placeholder="Load custom FEN..."
+                className="flex-1 bg-[#161512] border border-stone-700 rounded-lg px-2.5 py-1.5 text-xs text-stone-200 focus:outline-none focus:border-emerald-500"
+              />
+              <button
+                onClick={loadFen}
+                className="px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-xs font-medium cursor-pointer"
+              >
+                Load FEN
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setShowPgnLoader((s) => !s)}
+                  className="px-2.5 py-1 rounded-lg bg-stone-800 hover:bg-stone-700 text-[11px] font-medium text-stone-200 cursor-pointer"
+                >
+                  {showPgnLoader ? 'Hide PGN Import' : 'Paste / Load PGN'}
+                </button>
+                <label className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-stone-800 hover:bg-stone-700 text-[11px] font-medium text-stone-200 cursor-pointer">
+                  <Upload className="w-3 h-3" /> .pgn
+                  <input
+                    type="file"
+                    accept=".pgn,.txt"
+                    onChange={handlePgnFileUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+              {onSendToDetector && history.length > 0 && (
+                <button
+                  onClick={() => onSendToDetector(fullPgnText)}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-[11px] font-medium text-emerald-300 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3 h-3" /> Check Cheating
+                </button>
+              )}
+            </div>
+
+            {showPgnLoader && (
+              <div className="space-y-1.5">
+                <textarea
+                  rows={3}
+                  value={pgnInput}
+                  onChange={(e) => setPgnInput(e.target.value)}
+                  placeholder="Paste PGN moves here (e.g. 1. e4 e5 2. Nf3 Nc6 ...)"
+                  className="w-full rounded-lg bg-[#161512] border border-stone-700 p-2 text-xs font-mono text-stone-200 focus:outline-none focus:border-emerald-500"
+                />
+                <button
+                  onClick={() => loadPgnIntoBoard(pgnInput)}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
+                >
+                  Load PGN onto Board
+                </button>
+              </div>
+            )}
+
+            {ioStatus && <div className="text-[11px] text-stone-400">{ioStatus}</div>}
           </div>
         </div>
       </div>

@@ -82,6 +82,26 @@ def test_api_endpoints_and_websocket() -> None:
     assert len(metrics_res.json()["models"]) == 7
     assert "unsupervised_kmeans" in metrics_res.json()
 
+    samples_res = client.get("/api/sample-pgns")
+    assert samples_res.status_code == 200
+    assert "human_game" in samples_res.json()
+    assert "selective_cheating_game" in samples_res.json()
+
+    bad_lichess = client.post("/api/fetch-lichess-game", json={"url_or_id": "not-a-valid-game"})
+    assert bad_lichess.status_code == 400
+
+    with client.websocket_connect("/ws/analyze-pgn") as ws_pgn:
+        ws_pgn.send_json({"pgn": OPERA_GAME_PGN, "time_per_ply": 0.02})
+        events = []
+        while True:
+            ev = ws_pgn.receive_json()
+            events.append(ev)
+            if ev.get("type") in ("complete", "error"):
+                break
+        assert any(e.get("type") == "progress" for e in events)
+        assert events[-1]["type"] == "complete"
+        assert len(events[-1]["result"]["white_report"]["verdict"]["predictions"]) == 7
+
     with client.websocket_connect("/ws/live-analysis") as ws:
         ws.send_json({"fen": chess.STARTING_FEN, "multipv": 3, "time_limit": 0.05})
         msg = ws.receive_json()
