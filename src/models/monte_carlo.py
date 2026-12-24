@@ -22,12 +22,15 @@ class MonteCarloCheatSimulator:
         self.reload()
 
     def reload(self) -> None:
-        csv_path = PROCESSED_DATA_DIR / "features.csv"
+        priors_path = PROCESSED_DATA_DIR / "train_human_priors.csv"
+        csv_path = priors_path if priors_path.exists() else (PROCESSED_DATA_DIR / "features.csv")
         if not csv_path.exists():
             self._human_df = None
             return
         df = pd.read_csv(csv_path)
-        self._human_df = df[df["label"] == 0][
+        if "label" in df.columns:
+            df = df[df["label"] == 0]
+        self._human_df = df[
             ["player_elo", "acpl", "top1_match_rate", "mean_win_prob_loss", "num_eval_plies"]
         ].dropna().reset_index(drop=True)
 

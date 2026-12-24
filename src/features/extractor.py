@@ -8,7 +8,6 @@ from src.config import OPENING_SKIP_PLIES
 
 FEATURE_COLUMNS: list[str] = [
     "player_elo",
-    "num_eval_plies",
     "acpl",
     "median_cpl",
     "cpl_std",

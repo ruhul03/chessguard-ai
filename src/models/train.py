@@ -196,16 +196,24 @@ def train_and_evaluate(dataset_csv: Path | None = None) -> dict[str, Any]:
 
     X = df[FEATURE_COLUMNS].copy()
     y = df["label"].astype(int).to_numpy()
-    groups = df["group_id"].astype(str).to_numpy()
+    group_col = "player_group_id" if "player_group_id" in df.columns else "group_id"
+    groups = df[group_col].astype(str).to_numpy()
 
-    # Strict group-aware split BEFORE fitting any preprocessor
+    # Strict player-and-game-aware split BEFORE fitting any preprocessor
     gss = GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=42)
     train_idx, test_idx = next(gss.split(X, y, groups))
 
     X_train, X_test = X.iloc[train_idx].copy(), X.iloc[test_idx].copy()
     y_train, y_test = y[train_idx], y[test_idx]
     groups_train = groups[train_idx]
+    df_train = df.iloc[train_idx].copy()
     df_test = df.iloc[test_idx].copy()
+
+    # Save train-only human priors so Monte Carlo simulation has zero test-set leakage
+    train_human = df_train[df_train["label"] == 0][
+        ["player_elo", "acpl", "top1_match_rate", "mean_win_prob_loss", "num_eval_plies"]
+    ].dropna()
+    train_human.to_csv(PROCESSED_DATA_DIR / "train_human_priors.csv", index=False)
 
     cv = StratifiedGroupKFold(n_splits=5)
     cv_splits = list(cv.split(X_train, y_train, groups_train))

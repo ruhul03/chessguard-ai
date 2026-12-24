@@ -1,6 +1,6 @@
 # ChessGuard AI — Chess Engine Cheating Detection & Real-Time Analysis
 
-An AI Lab (Machine Learning) project that detects Stockfish-assisted cheating from chess game PGNs using **7 Supervised ML models**, **Unsupervised K-Means Clustering**, and **Monte Carlo Null-Hypothesis Simulation**, paired with a **Chess.com-style React + FastAPI web interface** featuring real-time Stockfish move arrows and Win/Draw/Loss evaluation.
+An AI Lab (Machine Learning) project that detects Stockfish-assisted cheating from chess game PGNs using **7 Supervised ML models**, **Unsupervised K-Means Clustering**, **Local/Global SHAP Explainability**, and **Monte Carlo Null-Hypothesis Simulation**, paired with a **Chess.com-style React + FastAPI web interface** featuring real-time Stockfish move arrows, Win/Draw/Loss evaluation, chess clocks, and multi-game audits.
 
 ## Implemented Models & Algorithms
 
@@ -26,46 +26,67 @@ Trained and tuned with 5-fold `StratifiedGroupKFold` cross-validation on **2,636
 | **Decision Tree** | 88.19% | 88.00% | 89.30% | 88.64% | 0.9371 |
 | **KNN** (`k=25, distance`) | 86.67% | 84.30% | 91.14% | 87.59% | 0.9502 |
 
+#### Precision-First Threshold Calibration (XGBoost)
+- At `P >= 0.50`: `93.96%` Precision, `91.88%` Recall, `6.30%` False Positive Rate (`16` false positives).
+- At `P >= 0.75`: `96.17%` Precision, `83.39%` Recall, `3.54%` False Positive Rate (`9` false positives).
+- At `P >= 0.85`: **`97.16%` Precision**, `75.65%` Recall, **`2.36%` False Positive Rate** (`6` false positives).
+
 ### 2. Unsupervised Learning
 - **K-Means Clustering (`KMeans`) + 2D PCA** (`artifacts/models/kmeans_clustering.joblib`): Sweeps `k = 2..8` on standardized training features (optimal `k = 2`, Silhouette `0.3118` train / `0.3001` test, `ARI = 0.3727`, `NMI = 0.3120`) and separates human-dominant (`12.0%` cheat share) vs. engine-precision (`76.0%` cheat share) gameplay clusters without labels.
 
-### 3. Statistical / Reasoning Under Uncertainty
-- **Monte Carlo Null-Hypothesis Simulator** (`src/models/monte_carlo.py`): Runs `2,000` Elo-weighted Monte Carlo trials against the `1,318` human baseline games to estimate an empirical `joint_p_value`, `z_score_acpl`, and 95% expected human ACPL/Top-1 intervals for any analyzed PGN.
+### 3. Explainability & Statistical Reasoning
+- **Per-Game Local SHAP (`TreeExplainer`)**: Explains each individual cheating verdict by surfacing the top 4 feature drivers pushing XGBoost toward `Engine-Assisted` or `Human`.
+- **Monte Carlo Null-Hypothesis Simulator** (`src/models/monte_carlo.py`): Runs `2,000` Elo-weighted Monte Carlo trials against the `1,318` human baseline games to estimate an empirical `joint_p_value`, `z_score_acpl`, and 95% expected human ACPL/Top-1 intervals.
 
-### 4. Chess Engine Integration
-- **Stockfish 19 UCI Engine** (`src/engine/stockfish_analyzer.py`): Powers live `MultiPV=3` move suggestions, `UCI_ShowWDL` Win/Draw/Loss evaluation, Chess.com-style move quality classification (`Best`, `Excellent`, `Good`, `Inaccuracy`, `Mistake`, `Blunder`), and Elo-adjustable bot play (`Play vs. Stockfish`).
+### 4. Web GUI Features (`frontend/`)
+- **Live Board & Real-Time Engine (`LiveBoardTab.tsx`):**
+  - Stockfish `MultiPV` (`1–5` lines), configurable think time (`0.1s` / `0.25s` / `0.5s`), live depth & NPS readout, color-coded suggestion arrows, and Win/Draw/Loss evaluation bar.
+  - Full chess rules: en passant (with target + captured pawn highlights and `e.p.` tags), pawn promotion picker + `Auto-Q` toggle, castling, checked-king red glow, threefold repetition, 50-move clock, insufficient material, stalemate, draw claims, and resigns.
+  - **Play vs. Stockfish** (`800–2600` Elo) with **premoves**, **chess clocks** (`Untimed`, `3+2`, `5+0`, `10+0`), **Tactical Vision** (hanging-piece highlights), **live ECO opening detection**, **board themes** (`Green`, `Wood`, `Slate`), **Web Audio sounds**, **Copy/Save PNG/PGN/FEN**, **PGN import**, and **`localStorage` session persistence**.
+- **PGN Cheating Detector (`CheatingDetectorTab.tsx`):**
+  - Streaming ply-by-ply WebSocket analysis, Lichess URL/ID import, sample games (Human, Full Cheater, Selective Cheater), 7-model verdicts, local SHAP drivers, Monte Carlo diagnostics, CAPS Accuracy % & move quality breakdown, dual-mode **Win% / CPL Spikes** chart, **Multi-Game Player Audit** (`POST /api/analyze-batch-pgn`), and **Open in Live Board**.
+- **ML & Clustering Benchmarks (`ModelComparisonTab.tsx`):**
+  - Sortable 7-model benchmark table, Elo-bracket slice chart (`<1400`, `1400–1800`, `1800+`), Precision-first threshold calibration table, K-Means cluster table, SHAP feature importances, and click-to-zoom report plots.
 
 ## Project Structure
-- `src/engine/stockfish_analyzer.py`: Stockfish 19 UCI wrapper (`MultiPV=3`, `UCI_ShowWDL=true`, CPL, Win% loss, move quality labels).
+- `src/engine/stockfish_analyzer.py`: Stockfish 19 UCI wrapper (`MultiPV`, `UCI_ShowWDL`, depth/nps, CPL, Win% loss, move quality labels).
 - `src/features/extractor.py`: 25 domain features per player-game (ACPL, median/IQR/std CPL, Top-1/2/3 match rates, critical-position accuracy, opening/middlegame/endgame phase splits, Elo-expected ACPL residuals).
 - `src/data/build_dataset.py`: Streams real rated Blitz/Rapid/Classical human games from Lichess, simulates full & selective Stockfish-assisted games, and supports `--expand` incremental dataset growth.
-- `src/models/train.py`: Group-aware train/test split, 5-fold `StratifiedGroupKFold` GridSearchCV across all 7 supervised models, K-Means + PCA clustering, bootstrap 95% CIs, slice analysis, and SHAP/ROC/Confusion Matrix plots.
+- `src/models/train.py`: Group-aware train/test split, 5-fold `StratifiedGroupKFold` GridSearchCV across all 7 supervised models, K-Means + PCA clustering, threshold calibration, bootstrap 95% CIs, slice analysis, and SHAP/ROC/Confusion Matrix plots.
+- `src/models/eval_external.py`: Threshold calibration & Lichess `tosViolation` external sanity check.
 - `src/models/monte_carlo.py`: Elo-weighted Monte Carlo empirical p-value simulator.
-- `src/models/predict.py`: Loads all 7 supervised models, K-Means clusterer, and Monte Carlo simulator for live inference.
-- `src/api/main.py`: FastAPI REST + WebSocket backend (`/ws/live-analysis`, `/api/analyze-pgn`, `/api/model-metrics`, `/api/play-bot-move`).
+- `src/models/predict.py`: Loads all 7 supervised models, K-Means clusterer, cached XGBoost SHAP explainer, and Monte Carlo simulator.
+- `src/api/main.py`: FastAPI REST + WebSocket backend (`/ws/live-analysis`, `/ws/analyze-pgn`, `/api/analyze-pgn`, `/api/analyze-batch-pgn`, `/api/fetch-lichess-game`, `/api/model-metrics`, `/api/play-bot-move`) and built frontend serving.
 - `frontend/`: React + Vite + Tailwind CSS + `react-chessboard` + `chess.js` + `Recharts` web app.
 - `notebooks/cheating_detection_experiments.ipynb`: Executed AI Lab report notebook.
+- `start.ps1`: One-command launcher that builds the frontend if needed and serves the full app at `http://127.0.0.1:8000`.
 
 ## Running the Project
 
-### 1. Start the FastAPI Backend
+### Option A: One-Command Launch (Recommended)
 ```powershell
-.\.venv\Scripts\uvicorn.exe src.api.main:app --reload --port 8000
+.\start.ps1
 ```
+Opens `http://127.0.0.1:8000` with both the API and UI served together.
 
-### 2. Start the React Frontend
-```powershell
-cd frontend
-npm run dev
-```
-Open `http://localhost:5173` in your browser.
+### Option B: Development Mode (Two Terminals)
+1. **Start the FastAPI Backend:**
+   ```powershell
+   .\.venv\Scripts\uvicorn.exe src.api.main:app --reload --port 8000
+   ```
+2. **Start the React Frontend:**
+   ```powershell
+   cd frontend
+   npm run dev
+   ```
+   Open `http://localhost:5173`.
 
-### 3. Dataset Expansion, Training, or Tests (Optional)
+### Dataset Expansion, Training, or Tests (Optional)
 ```powershell
 # Expand dataset further without recomputing existing rows
 .\.venv\Scripts\python.exe -m src.data.build_dataset --expand --add-dual-human 200 --add-cheat 400 --workers 6
 
-# Re-train all 7 supervised models + K-Means clustering
+# Re-train all 7 supervised models + K-Means clustering + threshold calibration
 .\.venv\Scripts\python.exe -m src.models.train
 
 # Run verification tests

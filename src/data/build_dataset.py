@@ -240,6 +240,7 @@ def generate_cheating_pgn(
         strong_eng.configure({"Threads": 1, "Hash": 32, "Skill Level": 20})
         weak_eng.configure({"Threads": 1, "Hash": 32})
 
+        losing_streak = 0
         while not board.is_game_over() and len(board.move_stack) < max_plies:
             turn = board.turn
             if turn == cheat_color:
@@ -262,6 +263,17 @@ def generate_cheating_pgn(
                 break
             board.push(chosen)
             node = node.add_variation(chosen)
+
+            # Simulate realistic resignation when losing badly after move 16
+            if len(board.move_stack) >= 32 and not board.is_game_over():
+                info = strong_eng.analyse(board, chess.engine.Limit(depth=6))
+                cp_side = info["score"].pov(board.turn).score(mate_score=10000)
+                if cp_side is not None and cp_side <= -650:
+                    losing_streak += 1
+                    if losing_streak >= 3:
+                        break
+                else:
+                    losing_streak = 0
 
     new_game.headers["Result"] = board.result() if board.is_game_over() else "*"
     exporter = chess.pgn.StringExporter(headers=True, variations=False, comments=False)
@@ -303,14 +315,19 @@ def _process_single_sample(task: dict[str, Any]) -> list[dict[str, Any]]:
 
         colors_to_extract = ["white", "black"] if (both_sides and label == 0) else [target_color_str]
         out_rows: list[dict[str, Any]] = []
+        headers = analysis.get("headers", {})
         for col_str in colors_to_extract:
             feats = extract_player_features(analysis, color=col_str)
+            p_name = str(headers.get("White" if col_str == "white" else "Black", "")).strip()
             row: dict[str, Any] = {
                 "sample_id": f"{sample_id}_{col_str[0]}" if both_sides else sample_id,
                 "group_id": group_id,
+                "player_name": p_name,
+                "player_group_id": f"{group_id}_{p_name.lower()}",
                 "label": label,
                 "cheat_mode": cheat_mode,
                 "color": col_str,
+                "num_eval_plies": feats["num_eval_plies"],
             }
             for col in FEATURE_COLUMNS:
                 row[col] = feats[col]

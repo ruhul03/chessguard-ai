@@ -136,7 +136,8 @@ def update_summary_with_threshold_and_external() -> dict[str, Any]:
     df = pd.read_csv(PROCESSED_DATA_DIR / "features.csv").dropna(subset=["label"]).copy()
     X = df[FEATURE_COLUMNS].copy()
     y = df["label"].astype(int).to_numpy()
-    groups = df["group_id"].astype(str).to_numpy()
+    group_col = "player_group_id" if "player_group_id" in df.columns else "group_id"
+    groups = df[group_col].astype(str).to_numpy()
     gss = GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=42)
     _, test_idx = next(gss.split(X, y, groups))
     X_test, y_test = X.iloc[test_idx].copy(), y[test_idx]
