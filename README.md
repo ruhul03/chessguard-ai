@@ -5,7 +5,7 @@ An AI Lab (Machine Learning) project that detects Stockfish-assisted cheating fr
 ## Implemented Models & Algorithms
 
 ### 1. Supervised Classification Models (7 Models)
-Trained and tuned with 5-fold `StratifiedGroupKFold` cross-validation on **2,636 balanced games** (`1,318` real Lichess human games + `1,318` full/selective Stockfish-assisted games; `2,111` train / `525` held-out test):
+Trained and tuned with 5-fold `StratifiedGroupKFold` cross-validation grouped by connected-component player identity (`player_group_id`) across **24 game-quality features** on **2,636 balanced games** (`1,318` real Lichess human games + `1,318` full/selective Stockfish-assisted games; `2,127` train / `509` held-out test):
 
 1. **SVM (RBF Kernel)** (`artifacts/models/svm_rbf.joblib`)
 2. **XGBoost (`XGBClassifier`)** (`artifacts/models/xgboost.joblib`)
@@ -15,24 +15,25 @@ Trained and tuned with 5-fold `StratifiedGroupKFold` cross-validation on **2,636
 6. **Decision Tree (`DecisionTreeClassifier`)** (`artifacts/models/decision_tree.joblib`)
 7. **K-Nearest Neighbors (`KNeighborsClassifier`)** (`artifacts/models/knn.joblib`)
 
-#### Test Benchmark Summary (525 Held-Out Games)
+#### Test Benchmark Summary (509 Held-Out Games, Player-Grouped Split)
 | Model | Accuracy | Precision | Recall | F1-Score | ROC-AUC |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **SVM (RBF)** | **93.14%** | 93.68% | **92.99%** | **93.33%** | 0.9653 |
-| **XGBoost** | 92.76% | **93.96%** | 91.88% | 92.91% | **0.9712** |
-| **Logistic Regression** | 91.81% | 91.61% | 92.62% | 92.11% | 0.9644 |
-| **Gradient Boosting** | 91.81% | 92.86% | 91.14% | 91.99% | 0.9692 |
-| **Random Forest** | 91.43% | 92.80% | 90.41% | 91.59% | 0.9602 |
-| **Decision Tree** | 88.19% | 88.00% | 89.30% | 88.64% | 0.9371 |
-| **KNN** (`k=25, distance`) | 86.67% | 84.30% | 91.14% | 87.59% | 0.9502 |
+| **SVM (RBF)** | **89.00%** | 87.55% | **90.98%** | **89.23%** | 0.9493 |
+| **Logistic Regression** | 88.80% | 87.50% | 90.59% | 89.02% | 0.9491 |
+| **XGBoost** | 88.61% | **87.74%** | 89.80% | 88.76% | **0.9502** |
+| **Gradient Boosting** | 88.41% | 87.40% | 89.80% | 88.59% | 0.9495 |
+| **Random Forest** | 87.82% | 86.42% | 89.80% | 88.08% | 0.9436 |
+| **Decision Tree** | 86.64% | 84.76% | 89.41% | 87.02% | 0.9303 |
+| **KNN** | 83.89% | 81.23% | 88.24% | 84.59% | 0.9231 |
 
 #### Precision-First Threshold Calibration (XGBoost)
-- At `P >= 0.50`: `93.96%` Precision, `91.88%` Recall, `6.30%` False Positive Rate (`16` false positives).
-- At `P >= 0.75`: `96.17%` Precision, `83.39%` Recall, `3.54%` False Positive Rate (`9` false positives).
-- At `P >= 0.85`: **`97.16%` Precision**, `75.65%` Recall, **`2.36%` False Positive Rate** (`6` false positives).
+- At `P >= 0.50`: `87.74%` Precision, `89.80%` Recall, `12.60%` False Positive Rate (`32` false positives).
+- At `P >= 0.75`: `92.00%` Precision, `81.18%` Recall, `7.09%` False Positive Rate (`18` false positives).
+- At `P >= 0.85`: `93.85%` Precision, `71.76%` Recall, `4.72%` False Positive Rate (`12` false positives).
+- At `P >= 0.90`: **`94.97%` Precision**, `59.22%` Recall, **`3.15%` False Positive Rate** (`8` false positives).
 
 ### 2. Unsupervised Learning
-- **K-Means Clustering (`KMeans`) + 2D PCA** (`artifacts/models/kmeans_clustering.joblib`): Sweeps `k = 2..8` on standardized training features (optimal `k = 2`, Silhouette `0.3118` train / `0.3001` test, `ARI = 0.3727`, `NMI = 0.3120`) and separates human-dominant (`12.0%` cheat share) vs. engine-precision (`76.0%` cheat share) gameplay clusters without labels.
+- **K-Means Clustering (`KMeans`) + 2D PCA** (`artifacts/models/kmeans_clustering.joblib`): Sweeps `k = 2..8` on standardized training features (optimal `k = 2`, Silhouette `0.3196` train / `0.3247` test, `ARI = 0.3167`, `NMI = 0.2771`) and separates human-dominant (`11.8%` cheat share) vs. engine-precision (`72.4%` cheat share) gameplay clusters without labels.
 
 ### 3. Explainability & Statistical Reasoning
 - **Per-Game Local SHAP (`TreeExplainer`)**: Explains each individual cheating verdict by surfacing the top 4 feature drivers pushing XGBoost toward `Engine-Assisted` or `Human`.
