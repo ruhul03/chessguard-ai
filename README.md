@@ -37,7 +37,7 @@ Trained and tuned with 5-fold `StratifiedGroupKFold` cross-validation grouped by
 
 ### 3. Explainability & Statistical Reasoning
 - **Per-Game Local SHAP (`TreeExplainer`)**: Explains each individual cheating verdict by surfacing the top 4 feature drivers pushing XGBoost toward `Engine-Assisted` or `Human`.
-- **Monte Carlo Null-Hypothesis Simulator** (`src/models/monte_carlo.py`): Runs `2,000` Elo-weighted Monte Carlo trials against the `1,318` human baseline games to estimate an empirical `joint_p_value`, `z_score_acpl`, and 95% expected human ACPL/Top-1 intervals.
+- **Monte Carlo Null-Hypothesis Simulator** (`src/models/monte_carlo.py`): Runs `2,000` Elo-weighted Monte Carlo trials against the train-only human baseline (`data/processed/train_human_priors.csv`) to estimate an empirical `joint_p_value`, `z_score_acpl`, and 95% expected human ACPL/Top-1 intervals.
 
 ### 4. Web GUI Features (`frontend/`)
 - **Live Board & Real-Time Engine (`LiveBoardTab.tsx`):**
@@ -51,7 +51,7 @@ Trained and tuned with 5-fold `StratifiedGroupKFold` cross-validation grouped by
 
 ## Project Structure
 - `src/engine/stockfish_analyzer.py`: Stockfish 19 UCI wrapper (`MultiPV`, `UCI_ShowWDL`, depth/nps, CPL, Win% loss, move quality labels).
-- `src/features/extractor.py`: 25 domain features per player-game (ACPL, median/IQR/std CPL, Top-1/2/3 match rates, critical-position accuracy, opening/middlegame/endgame phase splits, Elo-expected ACPL residuals).
+- `src/features/extractor.py`: 24 domain features per player-game (ACPL, median/IQR/std CPL, Top-1/2/3 match rates, critical-position accuracy, opening/middlegame/endgame phase splits, Elo-expected ACPL residuals).
 - `src/data/build_dataset.py`: Streams real rated Blitz/Rapid/Classical human games from Lichess, simulates full & selective Stockfish-assisted games, and supports `--expand` incremental dataset growth.
 - `src/models/train.py`: Group-aware train/test split, 5-fold `StratifiedGroupKFold` GridSearchCV across all 7 supervised models, K-Means + PCA clustering, threshold calibration, bootstrap 95% CIs, slice analysis, and SHAP/ROC/Confusion Matrix plots.
 - `src/models/eval_external.py`: Threshold calibration & Lichess `tosViolation` external sanity check.
