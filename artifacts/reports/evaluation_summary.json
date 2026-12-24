@@ -695,5 +695,61 @@
         "mean_elo": 1617.0
       }
     ]
+  },
+  "threshold_analysis": [
+    {
+      "threshold": 0.35,
+      "precision": 0.8893,
+      "recall": 0.9483,
+      "f1_score": 0.9179,
+      "false_positive_rate": 0.126,
+      "false_positives": 32
+    },
+    {
+      "threshold": 0.5,
+      "precision": 0.9396,
+      "recall": 0.9188,
+      "f1_score": 0.9291,
+      "false_positive_rate": 0.063,
+      "false_positives": 16
+    },
+    {
+      "threshold": 0.65,
+      "precision": 0.9522,
+      "recall": 0.8819,
+      "f1_score": 0.9157,
+      "false_positive_rate": 0.0472,
+      "false_positives": 12
+    },
+    {
+      "threshold": 0.75,
+      "precision": 0.9617,
+      "recall": 0.8339,
+      "f1_score": 0.8933,
+      "false_positive_rate": 0.0354,
+      "false_positives": 9
+    },
+    {
+      "threshold": 0.85,
+      "precision": 0.9716,
+      "recall": 0.7565,
+      "f1_score": 0.8506,
+      "false_positive_rate": 0.0236,
+      "false_positives": 6
+    },
+    {
+      "threshold": 0.9,
+      "precision": 0.9681,
+      "recall": 0.6716,
+      "f1_score": 0.793,
+      "false_positive_rate": 0.0236,
+      "false_positives": 6
+    }
+  ],
+  "external_tos_validation": {
+    "available": false,
+    "checked_users": 500,
+    "tos_accounts_found": 0,
+    "note": "No tosViolation accounts found in current raw sample."
   }
 }

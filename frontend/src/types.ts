@@ -20,6 +20,8 @@ export interface LiveEvalPayload {
   fen: string;
   turn: 'white' | 'black';
   is_game_over?: boolean;
+  depth?: number;
+  nps?: number;
   cp_white: number;
   mate_white: number | null;
   wdl_white: WdlWhite;
@@ -63,6 +65,13 @@ export interface ModelPrediction {
   flagged: boolean;
 }
 
+export interface LocalShapDriver {
+  feature: string;
+  value: number;
+  shap_impact: number;
+  direction: 'Engine-Assisted' | 'Human';
+}
+
 export interface PlayerVerdict {
   loaded: boolean;
   primary_model?: string;
@@ -70,6 +79,7 @@ export interface PlayerVerdict {
   ensemble_cheat_probability: number;
   risk_level?: string;
   kmeans_cluster?: number | null;
+  local_shap?: LocalShapDriver[];
   monte_carlo?: {
     available: boolean;
     n_simulations?: number;
@@ -193,6 +203,22 @@ export interface EvaluationSummary {
       mean_win_prob_loss: number;
       mean_elo: number;
     }[];
+  };
+  threshold_analysis?: {
+    threshold: number;
+    precision: number;
+    recall: number;
+    f1_score: number;
+    false_positive_rate: number;
+    false_positives: number;
+  }[];
+  external_tos_validation?: {
+    available: boolean;
+    checked_users?: number;
+    tos_accounts_found?: number;
+    games_evaluated?: number;
+    mean_xgb_cheat_prob?: number;
+    note?: string;
   };
   plots: string[];
 }

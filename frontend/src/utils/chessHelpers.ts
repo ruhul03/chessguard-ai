@@ -1,4 +1,5 @@
 import { Chess } from 'chess.js';
+import type { Square } from 'chess.js';
 
 export type SoundKind = 'move' | 'capture' | 'check' | 'castle' | 'gameover';
 
@@ -201,6 +202,32 @@ export function findCheckedKingSquare(fen: string): string | null {
     return null;
   } catch {
     return null;
+  }
+}
+
+export function findHangingSquares(fen: string): string[] {
+  try {
+    const chess = new Chess(fen);
+    const board = chess.board();
+    const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    const hanging: string[] = [];
+
+    for (let r = 0; r < 8; r++) {
+      for (let f = 0; f < 8; f++) {
+        const piece = board[r][f];
+        if (!piece || piece.type === 'k') continue;
+        const sq = `${files[f]}${8 - r}` as Square;
+        const enemy = piece.color === 'w' ? 'b' : 'w';
+        const attackedByEnemy = chess.isAttacked(sq, enemy);
+        const defendedBySelf = chess.isAttacked(sq, piece.color);
+        if (attackedByEnemy && !defendedBySelf) {
+          hanging.push(sq);
+        }
+      }
+    }
+    return hanging;
+  } catch {
+    return [];
   }
 }
 

@@ -372,6 +372,62 @@ export const ModelComparisonTab: React.FC = () => {
         </div>
       )}
 
+      {/* Precision-First Threshold Calibration & External Validation */}
+      {summary.threshold_analysis && summary.threshold_analysis.length > 0 && (
+        <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-stone-100">
+                Precision-First Threshold Calibration (XGBoost)
+              </h3>
+              <p className="text-xs text-stone-400">
+                Raising the decision threshold trades Recall for higher Precision to protect innocent players from false accusations.
+              </p>
+            </div>
+            {summary.external_tos_validation && (
+              <span className="text-xs px-2.5 py-1 rounded-full bg-stone-800 border border-stone-700 text-stone-300">
+                {summary.external_tos_validation.available
+                  ? `External TOS Check: ${summary.external_tos_validation.games_evaluated} games (${summary.external_tos_validation.mean_xgb_cheat_prob}% mean risk)`
+                  : `Lichess Sanity Check: 0 TOS-banned accounts among ${summary.external_tos_validation.checked_users ?? 500} baseline players`}
+              </span>
+            )}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="text-stone-400 border-b border-stone-800">
+                <tr>
+                  <th className="py-2 pr-3">Threshold</th>
+                  <th className="py-2 px-2">Precision</th>
+                  <th className="py-2 px-2">Recall</th>
+                  <th className="py-2 px-2">F1-Score</th>
+                  <th className="py-2 px-2">False Positive Rate</th>
+                  <th className="py-2 px-2">Innocent Flagged</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-800/70">
+                {summary.threshold_analysis.map((row) => (
+                  <tr key={row.threshold} className="hover:bg-stone-800/40">
+                    <td className="py-2 pr-3 font-mono font-semibold text-stone-100">
+                      ≥ {(row.threshold * 100).toFixed(0)}%
+                    </td>
+                    <td className="py-2 px-2 text-emerald-300 font-semibold">
+                      {(row.precision * 100).toFixed(2)}%
+                    </td>
+                    <td className="py-2 px-2">{(row.recall * 100).toFixed(2)}%</td>
+                    <td className="py-2 px-2">{(row.f1_score * 100).toFixed(2)}%</td>
+                    <td className="py-2 px-2 text-amber-300">
+                      {(row.false_positive_rate * 100).toFixed(2)}%
+                    </td>
+                    <td className="py-2 px-2 text-stone-300">{row.false_positives}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Report Plots Gallery (Click to Zoom Lightbox) */}
       {summary.plots.length > 0 && (
         <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4">

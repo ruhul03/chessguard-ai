@@ -15,6 +15,7 @@ import {
   Clock,
   Copy,
   Cpu,
+  Crosshair,
   Download,
   Eye,
   EyeOff,
@@ -38,6 +39,7 @@ import {
   computeMaterialAndCaptures,
   countPositionRepetitions,
   findCheckedKingSquare,
+  findHangingSquares,
   playChessSound,
   QUALITY_BADGE_STYLES,
   renderBoardToPngBlob,
@@ -79,6 +81,7 @@ interface PendingPromotion {
   from: string;
   to: string;
   color: 'w' | 'b';
+  isPremove?: boolean;
 }
 
 interface QueuedPremove {
@@ -104,17 +107,54 @@ function formatClock(ms: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
+const LIVE_SESSION_KEY = 'chessguard_live_session_v1';
+
 export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
   onSendToDetector,
   externalFen,
 }) => {
-  const [startFen, setStartFen] = useState<string>(() => new Chess().fen());
-  const [game, setGame] = useState<Chess>(() => new Chess());
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [savedSession] = useState<{
+    startFen?: string;
+    history?: HistoryEntry[];
+    boardTheme?: BoardThemeKey;
+  } | null>(() => {
+    try {
+      const raw = localStorage.getItem(LIVE_SESSION_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const [startFen, setStartFen] = useState<string>(
+    () => savedSession?.startFen || new Chess().fen()
+  );
+  const [history, setHistory] = useState<HistoryEntry[]>(() => savedSession?.history || []);
+  const [game, setGame] = useState<Chess>(() => {
+    const b = new Chess(savedSession?.startFen || undefined);
+    for (const h of savedSession?.history || []) {
+      try {
+        b.move({
+          from: h.uci.slice(0, 2),
+          to: h.uci.slice(2, 4),
+          promotion: h.uci[4] || undefined,
+        });
+      } catch {
+        break;
+      }
+    }
+    return b;
+  });
   const [viewIndex, setViewIndex] = useState<number>(-1);
   const [orientation, setOrientation] = useState<'white' | 'black'>('white');
-  const [boardTheme, setBoardTheme] = useState<BoardThemeKey>('green');
+  const [boardTheme, setBoardTheme] = useState<BoardThemeKey>(
+    () => savedSession?.boardTheme || 'green'
+  );
   const [showArrows, setShowArrows] = useState<boolean>(true);
+  const [showHanging, setShowHanging] = useState<boolean>(false);
+  const [autoQueen, setAutoQueen] = useState<boolean>(false);
+  const [multipv, setMultipv] = useState<number>(3);
+  const [engineTime, setEngineTime] = useState<number>(0.25);
   const [muted, setMuted] = useState<boolean>(false);
   const [playVsBot, setPlayVsBot] = useState<boolean>(false);
   const [botElo, setBotElo] = useState<number>(1500);
@@ -241,6 +281,18 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
     setClocksMs({ w: cfg.initialMs, b: cfg.initialMs });
   };
 
+  // Persist live session & theme in localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        LIVE_SESSION_KEY,
+        JSON.stringify({ startFen, history, boardTheme })
+      );
+    } catch {
+      // ignore storage quota issues
+    }
+  }, [boardTheme, history, startFen]);
+
   // Connect WebSocket for real-time Stockfish suggestions & WDL
   useEffect(() => {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -255,7 +307,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
 
       ws.onopen = () => {
         setWsConnected(true);
-        ws.send(JSON.stringify({ fen: currentFen, multipv: 3, time_limit: 0.25 }));
+        ws.send(JSON.stringify({ fen: currentFen, multipv, time_limit: engineTime }));
       };
 
       ws.onmessage = (evt) => {
@@ -289,9 +341,9 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
   useEffect(() => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ fen: currentFen, multipv: 3, time_limit: 0.25 }));
+      ws.send(JSON.stringify({ fen: currentFen, multipv, time_limit: engineTime }));
     }
-  }, [currentFen]);
+  }, [currentFen, engineTime, multipv]);
 
   // Keyboard arrow navigation
   useEffect(() => {
@@ -452,11 +504,25 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
 
   const tryMoveOrPromptPromotion = useCallback(
     (sourceSquare: string, targetSquare: string): boolean => {
-      // Allow queuing premove while bot thinks
+      // Allow queuing premove (with promotion picker if needed) while bot thinks
       if (playVsBot && game.turn() === botColor && !isGameEnded) {
         const movingPiece = game.get(sourceSquare as Square);
         const humanColor = botColor === 'w' ? 'b' : 'w';
         if (movingPiece && movingPiece.color === humanColor) {
+          const isPawn = movingPiece.type === 'p';
+          const targetRank = targetSquare[1];
+          const isPromRank =
+            (humanColor === 'w' && targetRank === '8') ||
+            (humanColor === 'b' && targetRank === '1');
+          if (isPawn && isPromRank && !autoQueen) {
+            setPendingPromotion({
+              from: sourceSquare,
+              to: targetSquare,
+              color: humanColor,
+              isPremove: true,
+            });
+            return false;
+          }
           setPremove({ from: sourceSquare, to: targetSquare, promotion: 'q' });
           setSelectedSquare(null);
         }
@@ -477,13 +543,16 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
           (m) => m.to === targetSquare && m.promotion !== undefined
         );
         if (canPromote && piece) {
+          if (autoQueen) {
+            return executeMove(sourceSquare, targetSquare, 'q');
+          }
           setPendingPromotion({ from: sourceSquare, to: targetSquare, color: piece.color });
           return false;
         }
       }
       return executeMove(sourceSquare, targetSquare, 'q');
     },
-    [botColor, currentFen, executeMove, game, isGameEnded, playVsBot]
+    [autoQueen, botColor, currentFen, executeMove, game, isGameEnded, playVsBot]
   );
 
   // Execute queued premove as soon as it becomes human's turn
@@ -791,6 +860,15 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
           'radial-gradient(circle, rgba(239, 68, 68, 0.9) 0%, rgba(239, 68, 68, 0.45) 55%, transparent 75%)',
       };
     }
+    // Tactical Vision: highlight undefended/hanging attacked pieces
+    if (showHanging) {
+      for (const hSq of findHangingSquares(currentFen)) {
+        styles[hSq] = {
+          ...styles[hSq],
+          boxShadow: 'inset 0 0 0 3px rgba(249, 115, 22, 0.85)',
+        };
+      }
+    }
     // Premove highlight
     if (premove) {
       styles[premove.from] = { backgroundColor: 'rgba(56, 189, 248, 0.42)' };
@@ -829,7 +907,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
       }
     }
     return styles;
-  }, [currentFen, displayedEntry, isGameEnded, premove, selectedSquare]);
+  }, [currentFen, displayedEntry, isGameEnded, premove, selectedSquare, showHanging]);
 
   const material = useMemo(() => computeMaterialAndCaptures(currentFen), [currentFen]);
 
@@ -992,9 +1070,19 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
                       ).map((opt) => (
                         <button
                           key={opt.key}
-                          onClick={() =>
-                            executeMove(pendingPromotion.from, pendingPromotion.to, opt.key)
-                          }
+                          onClick={() => {
+                            if (pendingPromotion.isPremove) {
+                              setPremove({
+                                from: pendingPromotion.from,
+                                to: pendingPromotion.to,
+                                promotion: opt.key,
+                              });
+                              setPendingPromotion(null);
+                              setSelectedSquare(null);
+                            } else {
+                              executeMove(pendingPromotion.from, pendingPromotion.to, opt.key);
+                            }
+                          }}
                           className="w-14 h-14 rounded-lg bg-[#161512] hover:bg-emerald-600/30 border border-stone-700 hover:border-emerald-500 flex flex-col items-center justify-center cursor-pointer transition"
                           title={opt.label}
                         >
@@ -1003,6 +1091,12 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
                         </button>
                       ))}
                     </div>
+                    <button
+                      onClick={() => setPendingPromotion(null)}
+                      className="mt-3 text-[11px] text-stone-400 hover:text-stone-200 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
                   </div>
                 </div>
               )}
@@ -1109,6 +1203,17 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
             Arrows
           </button>
           <button
+            onClick={() => setShowHanging((h) => !h)}
+            className={`flex items-center gap-1 px-2.5 py-2 rounded-lg border text-xs font-medium cursor-pointer ${
+              showHanging
+                ? 'bg-orange-500/20 border-orange-500/60 text-orange-300'
+                : 'bg-[#262421] border-stone-700 text-stone-300'
+            }`}
+            title="Highlight undefended attacked pieces"
+          >
+            <Crosshair className="w-3.5 h-3.5" /> Tactics
+          </button>
+          <button
             onClick={handleClaimOrAgreeDraw}
             disabled={isGameEnded || history.length === 0}
             className="flex items-center gap-1 px-2.5 py-2 rounded-lg bg-[#262421] hover:bg-stone-700 disabled:opacity-40 border border-stone-700 text-xs font-medium cursor-pointer"
@@ -1144,12 +1249,18 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
       <div className="lg:col-span-5 flex flex-col gap-4">
         {/* Live Engine Card */}
         <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 shadow-lg">
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center justify-between mb-2">
             <div className="flex items-center gap-2">
               <Cpu className="w-4 h-4 text-emerald-400" />
               <h3 className="text-sm font-semibold text-stone-100">
-                Stockfish Real-Time Engine
+                Stockfish Engine
               </h3>
+              {liveEval.depth ? (
+                <span className="text-[10px] font-mono text-stone-400 bg-[#161512] px-1.5 py-0.5 rounded border border-stone-800">
+                  d{liveEval.depth}
+                  {liveEval.nps ? ` • ${Math.round(liveEval.nps / 1000)}k nps` : ''}
+                </span>
+              ) : null}
             </div>
             <div className="flex items-center gap-2">
               {displayedEntry?.quality && (
@@ -1168,9 +1279,50 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
                     : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                 }`}
               >
-                {wsConnected ? 'Live WebSocket' : 'Connecting...'}
+                {wsConnected ? 'Live' : 'Connecting...'}
               </span>
             </div>
+          </div>
+
+          {/* MultiPV, Think Time & Auto-Queen Controls */}
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-400 bg-[#181714] px-2.5 py-1.5 rounded-lg border border-stone-800">
+            <div className="flex items-center gap-1.5">
+              <span>Lines:</span>
+              {[1, 2, 3, 4, 5].map((n) => (
+                <button
+                  key={n}
+                  onClick={() => setMultipv(n)}
+                  className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                    multipv === n ? 'bg-emerald-600 text-white font-semibold' : 'bg-stone-800 text-stone-300'
+                  }`}
+                >
+                  {n}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span>Think:</span>
+              {[0.1, 0.25, 0.5].map((t) => (
+                <button
+                  key={t}
+                  onClick={() => setEngineTime(t)}
+                  className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                    engineTime === t ? 'bg-sky-600 text-white font-semibold' : 'bg-stone-800 text-stone-300'
+                  }`}
+                >
+                  {t}s
+                </button>
+              ))}
+            </div>
+            <label className="inline-flex items-center gap-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoQueen}
+                onChange={(e) => setAutoQueen(e.target.checked)}
+                className="accent-emerald-500 w-3 h-3"
+              />
+              <span>Auto-Q</span>
+            </label>
           </div>
 
           {/* Win / Draw / Loss Visual Horizontal Bar */}

@@ -23,6 +23,7 @@ from src.config import (
     LIVE_ANALYSIS_TIME,
     PLOTS_DIR,
     PROCESSED_DATA_DIR,
+    PROJECT_ROOT,
     REPORTS_DIR,
     find_stockfish_binary,
 )
@@ -562,3 +563,8 @@ async def ws_live_analysis(websocket: WebSocket) -> None:
         await asyncio.gather(reader_loop(), eval_loop())
     finally:
         analyzer.close()
+
+
+FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
+if FRONTEND_DIST.exists():
+    app.mount("/", StaticFiles(directory=str(FRONTEND_DIST), html=True), name="frontend")

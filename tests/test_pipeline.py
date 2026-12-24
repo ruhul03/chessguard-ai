@@ -56,6 +56,8 @@ def test_api_endpoints_and_websocket() -> None:
     )
     assert fen_res.status_code == 200
     assert len(fen_res.json()["lines"]) == 3
+    assert fen_res.json()["depth"] >= 1
+    assert "nps" in fen_res.json()
 
     bot_res = client.post(
         "/api/play-bot-move",
@@ -78,6 +80,7 @@ def test_api_endpoints_and_websocket() -> None:
     assert body["white_report"]["verdict"]["kmeans_cluster"] is not None
     assert "accuracy_pct" in body["white_report"]["quality_summary"]
     assert "Best" in body["white_report"]["quality_summary"]["counts"]
+    assert len(body["white_report"]["verdict"]["local_shap"]) >= 1
 
     batch_res = client.post(
         "/api/analyze-batch-pgn",
@@ -96,6 +99,7 @@ def test_api_endpoints_and_websocket() -> None:
     assert metrics_res.status_code == 200
     assert len(metrics_res.json()["models"]) == 7
     assert "unsupervised_kmeans" in metrics_res.json()
+    assert len(metrics_res.json()["threshold_analysis"]) >= 4
 
     samples_res = client.get("/api/sample-pgns")
     assert samples_res.status_code == 200

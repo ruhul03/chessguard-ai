@@ -240,10 +240,13 @@ class StockfishAnalyzer:
             )
 
         best = lines[0] if lines else None
+        top_info = infos[0] if infos else {}
         return {
             "fen": fen,
             "turn": "white" if board.turn == chess.WHITE else "black",
             "is_game_over": False,
+            "depth": int(top_info.get("depth", 0) or 0),
+            "nps": int(top_info.get("nps", 0) or 0),
             "cp_white": best.cp_white if best else 0.0,
             "mate_white": best.mate_white if best else None,
             "wdl_white": {

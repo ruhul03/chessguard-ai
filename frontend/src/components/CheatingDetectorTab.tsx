@@ -199,6 +199,29 @@ const PlayerVerdictCard: React.FC<{
         </div>
       )}
 
+      {/* Local SHAP Explanations (Why XGBoost scored this game) */}
+      {verdict?.local_shap && verdict.local_shap.length > 0 && (
+        <div className="mb-3 rounded-lg bg-[#181714] border border-stone-800 p-2.5 text-[11px] space-y-1.5">
+          <div className="font-semibold uppercase tracking-wider text-stone-400 text-[10px]">
+            Top Local SHAP Drivers (XGBoost)
+          </div>
+          {verdict.local_shap.map((drv) => (
+            <div key={drv.feature} className="flex items-center justify-between gap-2">
+              <span className="font-mono text-stone-300 truncate">
+                {drv.feature} = {drv.value}
+              </span>
+              <span
+                className={`font-semibold shrink-0 ${
+                  drv.shap_impact >= 0 ? 'text-red-300' : 'text-emerald-300'
+                }`}
+              >
+                {drv.shap_impact >= 0 ? `+${drv.shap_impact}` : drv.shap_impact} → {drv.direction}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* All 7 Supervised ML Models Breakdown */}
       {verdict?.loaded ? (
         <div className="space-y-1.5">
@@ -241,6 +264,15 @@ const PlayerVerdictCard: React.FC<{
   );
 };
 
+const RECENT_ANALYSES_KEY = 'chessguard_recent_analyses_v1';
+
+interface CachedAnalysisEntry {
+  id: string;
+  label: string;
+  pgn: string;
+  result: AnalyzePGNResponse;
+}
+
 export const CheatingDetectorTab: React.FC<{
   externalPgn?: string | null;
   onOpenInLiveBoard?: (fen: string) => void;
@@ -254,6 +286,14 @@ export const CheatingDetectorTab: React.FC<{
   const [progress, setProgress] = useState<{ ply: number; total: number; san: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AnalyzePGNResponse | null>(null);
+  const [recentAnalyses, setRecentAnalyses] = useState<CachedAnalysisEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem(RECENT_ANALYSES_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
   const [batchResult, setBatchResult] = useState<BatchAuditResponse | null>(null);
   const [selectedPlyIdx, setSelectedPlyIdx] = useState<number>(0);
   const [orientation, setOrientation] = useState<'white' | 'black'>('white');
@@ -313,6 +353,27 @@ export const CheatingDetectorTab: React.FC<{
     reader.readAsText(file);
   };
 
+  const saveAnalysisResult = (data: AnalyzePGNResponse, sourcePgn: string) => {
+    setResult(data);
+    setSelectedPlyIdx(0);
+    const label = `${data.headers.White || 'White'} vs ${data.headers.Black || 'Black'}`;
+    const entry: CachedAnalysisEntry = {
+      id: `${Date.now()}`,
+      label,
+      pgn: sourcePgn,
+      result: data,
+    };
+    setRecentAnalyses((prev) => {
+      const updated = [entry, ...prev.filter((p) => p.label !== label)].slice(0, 4);
+      try {
+        localStorage.setItem(RECENT_ANALYSES_KEY, JSON.stringify(updated));
+      } catch {
+        // ignore quota errors
+      }
+      return updated;
+    });
+  };
+
   const analyzeViaRestFallback = async () => {
     const resp = await fetch('/api/analyze-pgn', {
       method: 'POST',
@@ -321,8 +382,7 @@ export const CheatingDetectorTab: React.FC<{
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.detail || 'Analysis failed');
-    setResult(data);
-    setSelectedPlyIdx(0);
+    saveAnalysisResult(data, pgnText);
   };
 
   const runBatchAudit = async () => {
@@ -387,8 +447,7 @@ export const CheatingDetectorTab: React.FC<{
               setProgress({ ply: msg.ply, total: msg.total_plies, san: msg.san });
             } else if (msg.type === 'complete') {
               settled = true;
-              setResult(msg.result);
-              setSelectedPlyIdx(0);
+              saveAnalysisResult(msg.result, pgnText);
               ws.close();
               resolve();
             } else if (msg.type === 'error') {
@@ -732,6 +791,26 @@ export const CheatingDetectorTab: React.FC<{
           </button>
         </div>
       </div>
+
+      {/* Recent Analyses Cache Pills */}
+      {recentAnalyses.length > 0 && auditMode === 'single' && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-stone-400">Recent:</span>
+          {recentAnalyses.map((item) => (
+            <button
+              key={item.id}
+              onClick={() => {
+                setPgnText(item.pgn);
+                setResult(item.result);
+                setSelectedPlyIdx(0);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-[#211f1c] hover:bg-stone-800 border border-stone-800 text-stone-300 cursor-pointer"
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Multi-Game Batch Audit Results */}
       {batchResult && auditMode === 'batch' && (

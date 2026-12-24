@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 import joblib
+import numpy as np
 import pandas as pd
 
 from src.config import MODELS_DIR
@@ -26,12 +27,14 @@ class CheatingModelSuite:
     def __init__(self) -> None:
         self.models: dict[str, Any] = {}
         self.kmeans_bundle: dict[str, Any] | None = None
+        self._xgb_explainer: Any | None = None
         self.monte_carlo = MonteCarloCheatSimulator()
         self.reload()
 
     def reload(self) -> None:
         self.models.clear()
         self.kmeans_bundle = None
+        self._xgb_explainer = None
         self.monte_carlo.reload()
         if not MODELS_DIR.exists():
             return
@@ -42,6 +45,15 @@ class CheatingModelSuite:
         km_path = MODELS_DIR / "kmeans_clustering.joblib"
         if km_path.exists():
             self.kmeans_bundle = joblib.load(km_path)
+        if "xgboost" in self.models:
+            try:
+                import shap
+
+                self._xgb_explainer = shap.TreeExplainer(
+                    self.models["xgboost"].named_steps["clf"]
+                )
+            except Exception:
+                self._xgb_explainer = None
 
     def predict_player(self, features: dict[str, Any]) -> dict[str, Any]:
         """Run all loaded supervised models, K-Means cluster lookup, and Monte Carlo simulation."""
@@ -84,6 +96,33 @@ class CheatingModelSuite:
 
         mc_result = self.monte_carlo.simulate(features)
 
+        local_shap: list[dict[str, Any]] = []
+        if self._xgb_explainer is not None and "xgboost" in self.models:
+            try:
+                imputer = self.models["xgboost"].named_steps["imputer"]
+                x_imp = pd.DataFrame(imputer.transform(row), columns=FEATURE_COLUMNS)
+                vals = self._xgb_explainer.shap_values(x_imp)
+                if isinstance(vals, list):
+                    vals = vals[1]
+                vec = np.asarray(vals)[0]
+                ranked = sorted(
+                    zip(FEATURE_COLUMNS, x_imp.iloc[0].to_numpy(), vec),
+                    key=lambda item: abs(float(item[2])),
+                    reverse=True,
+                )
+                for feat_name, feat_val, impact in ranked[:4]:
+                    imp_f = float(impact)
+                    local_shap.append(
+                        {
+                            "feature": feat_name,
+                            "value": round(float(feat_val), 4),
+                            "shap_impact": round(imp_f, 4),
+                            "direction": "Engine-Assisted" if imp_f >= 0 else "Human",
+                        }
+                    )
+            except Exception:
+                local_shap = []
+
         return {
             "loaded": True,
             "primary_model": "XGBoost" if xgb_entry else preds[0]["name"],
@@ -92,5 +131,6 @@ class CheatingModelSuite:
             "risk_level": risk_level,
             "kmeans_cluster": cluster_id,
             "monte_carlo": mc_result,
+            "local_shap": local_shap,
             "predictions": preds,
         }

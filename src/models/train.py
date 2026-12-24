@@ -297,6 +297,9 @@ def train_and_evaluate(dataset_csv: Path | None = None) -> dict[str, Any]:
         y_test=y_test,
     )
 
+    # Precision-first probability threshold analysis (XGBoost)
+    threshold_analysis = _compute_threshold_analysis(xgb_pipe, X_test, y_test)
+
     # Generate visual artifacts for report & frontend
     _save_plots(
         results=results,
@@ -320,6 +323,7 @@ def train_and_evaluate(dataset_csv: Path | None = None) -> dict[str, Any]:
         "models": results,
         "feature_importance": feature_importance,
         "unsupervised_kmeans": kmeans_report,
+        "threshold_analysis": threshold_analysis,
     }
 
     summary_path = REPORTS_DIR / "evaluation_summary.json"
@@ -457,6 +461,45 @@ def _run_kmeans_clustering(
         "k_sweep": k_sweep,
         "cluster_profiles": cluster_profiles,
     }
+
+
+def _compute_threshold_analysis(
+    xgb_pipe: Pipeline, X_test: pd.DataFrame, y_test: np.ndarray
+) -> list[dict[str, Any]]:
+    """Evaluate precision vs false-positive rate across decision thresholds."""
+    probs = xgb_pipe.predict_proba(X_test)[:, 1]
+    thresholds = [0.35, 0.5, 0.65, 0.75, 0.85, 0.9]
+    rows: list[dict[str, Any]] = []
+    n_neg = max(1, int((y_test == 0).sum()))
+
+    for th in thresholds:
+        pred = (probs >= th).astype(int)
+        fp = int(((pred == 1) & (y_test == 0)).sum())
+        rows.append(
+            {
+                "threshold": th,
+                "precision": round(float(precision_score(y_test, pred, zero_division=0)), 4),
+                "recall": round(float(recall_score(y_test, pred, zero_division=0)), 4),
+                "f1_score": round(float(f1_score(y_test, pred, zero_division=0)), 4),
+                "false_positive_rate": round(fp / n_neg, 4),
+                "false_positives": fp,
+            }
+        )
+
+    th_df = pd.DataFrame(rows)
+    plt.figure(figsize=(8.5, 4.8))
+    plt.plot(th_df["threshold"], th_df["precision"], marker="o", lw=2, label="Precision", color="#10b981")
+    plt.plot(th_df["threshold"], th_df["recall"], marker="s", lw=2, label="Recall", color="#38bdf8")
+    plt.plot(th_df["threshold"], th_df["false_positive_rate"], marker="^", lw=2, label="False Positive Rate", color="#ef4444")
+    plt.xlabel("Decision Threshold P(Engine-Assisted)")
+    plt.ylabel("Rate")
+    plt.title("Precision-First Threshold Calibration (XGBoost)", fontsize=13, fontweight="bold")
+    plt.legend()
+    plt.grid(True, alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(PLOTS_DIR / "threshold_calibration.png", dpi=180)
+    plt.close()
+    return rows
 
 
 def _compute_slice_metrics(
