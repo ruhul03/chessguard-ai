@@ -97,7 +97,7 @@ export const ModelComparisonTab: React.FC = () => {
           <div className="flex items-center gap-2">
             <BarChart3 className="w-4 h-4 text-emerald-400" />
             <h3 className="text-sm font-bold text-stone-100">
-              6-Model Classification Benchmark (Test Set)
+              {summary.models.length}-Model Supervised Classification Benchmark (Test Set)
             </h3>
           </div>
           {bestModel && (
@@ -233,6 +233,59 @@ export const ModelComparisonTab: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Unsupervised Learning: K-Means Clustering & PCA */}
+      {summary.unsupervised_kmeans && (
+        <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-stone-100">
+                Unsupervised Learning: K-Means Clustering & 2D PCA Projection
+              </h3>
+              <p className="text-xs text-stone-400">
+                Discovers natural gameplay clusters without labels (standardized features fitted on train split only).
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2 text-xs">
+              <span className="px-2.5 py-1 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                Optimal k={summary.unsupervised_kmeans.optimal_k} (Silhouette={summary.unsupervised_kmeans.optimal_silhouette_test.toFixed(3)})
+              </span>
+              <span className="px-2.5 py-1 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                k=2 ARI={summary.unsupervised_kmeans.ari_k2.toFixed(3)} • NMI={summary.unsupervised_kmeans.nmi_k2.toFixed(3)}
+              </span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="text-stone-400 border-b border-stone-800">
+                <tr>
+                  <th className="py-2 pr-3">Cluster</th>
+                  <th className="py-2 px-2">Test Count</th>
+                  <th className="py-2 px-2">Cheat Share</th>
+                  <th className="py-2 px-2">Mean ACPL</th>
+                  <th className="py-2 px-2">Mean Top-1 Match</th>
+                  <th className="py-2 px-2">Mean Elo</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-800/70">
+                {summary.unsupervised_kmeans.cluster_profiles.map((cp) => (
+                  <tr key={cp.cluster} className="hover:bg-stone-800/40">
+                    <td className="py-2 pr-3 font-semibold text-sky-300">Cluster #{cp.cluster}</td>
+                    <td className="py-2 px-2">{cp.count}</td>
+                    <td className="py-2 px-2 font-semibold">
+                      {(cp.cheat_rate * 100).toFixed(1)}%
+                    </td>
+                    <td className="py-2 px-2">{cp.mean_acpl.toFixed(1)}</td>
+                    <td className="py-2 px-2">{(cp.mean_top1_match_rate * 100).toFixed(1)}%</td>
+                    <td className="py-2 px-2">{cp.mean_elo.toFixed(0)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Report Plots Gallery */}
       {summary.plots.length > 0 && (

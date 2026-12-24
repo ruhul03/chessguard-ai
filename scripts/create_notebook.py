@@ -10,13 +10,16 @@ cells.append(
     nbf.v4.new_markdown_cell(
         """# Chess Engine Cheating Detection from Game PGNs — AI Lab Report & Experiments
 
-This notebook documents the full Machine Learning workflow for detecting Stockfish-assisted chess games (`Label = 1`) versus genuine human games (`Label = 0`) across 6 classification models:
+This notebook documents the full Machine Learning workflow for detecting Stockfish-assisted chess games (`Label = 1`) versus genuine human games (`Label = 0`) across **7 supervised classification models**, **unsupervised K-Means clustering**, and **Monte Carlo anti-cheat simulation**:
 1. Logistic Regression
 2. Decision Tree
 3. Random Forest
-4. Support Vector Machine (SVM - RBF)
-5. Gradient Boosting
-6. XGBoost
+4. K-Nearest Neighbors (KNN)
+5. Support Vector Machine (SVM - RBF)
+6. Gradient Boosting
+7. XGBoost
+8. Unsupervised K-Means Clustering + 2D PCA Projection
+9. Monte Carlo Null-Hypothesis p-value Simulation
 
 Every code cell is paired with interpretation notes explaining *why* patterns occur in chess anti-cheat analysis."""
     )
@@ -122,8 +125,43 @@ pd.DataFrame(slice_rows)"""
 
 cells.append(
     nbf.v4.new_markdown_cell(
-        """### 3. Visual Evaluation & SHAP Interpretability
-Let's display the pre-generated ROC curves, Confusion Matrices, Decision Tree rules, and XGBoost SHAP summary plots saved during cross-validated training."""
+        """### 3. Unsupervised Learning: K-Means Clustering & PCA Discovery
+We run `KMeans` (`k=2..8`) on standardized features (fitted strictly on the training split) and project test samples into 2D PCA space to examine whether Human vs. Engine-Assisted play forms natural clusters without labels."""
+    )
+)
+
+cells.append(
+    nbf.v4.new_code_cell(
+        """km = summary.get("unsupervised_kmeans", {})
+print(f"Optimal k by Silhouette: {km.get('optimal_k')} (test silhouette={km.get('optimal_silhouette_test')})")
+print(f"k=2 Alignment -> ARI={km.get('ari_k2')}, NMI={km.get('nmi_k2')}")
+pd.DataFrame(km.get("cluster_profiles", []))"""
+    )
+)
+
+cells.append(
+    nbf.v4.new_markdown_cell(
+        """### 4. Monte Carlo Null-Hypothesis Simulation
+For any player-game, `MonteCarloCheatSimulator` draws 2,000 Elo-matched human baseline trials to compute an empirical p-value (`P(human <= observed ACPL and human >= observed Top-1 match rate)`)."""
+    )
+)
+
+cells.append(
+    nbf.v4.new_code_cell(
+        """from src.models.monte_carlo import MonteCarloCheatSimulator
+
+mc = MonteCarloCheatSimulator(n_simulations=2000)
+sample_human = df[df["label"] == 0].iloc[0].to_dict()
+sample_cheat = df[df["cheat_mode"] == "full"].iloc[0].to_dict()
+print("Sample Human Game MC:", mc.simulate(sample_human))
+print("Sample Full-Engine Game MC:", mc.simulate(sample_cheat))"""
+    )
+)
+
+cells.append(
+    nbf.v4.new_markdown_cell(
+        """### 5. Visual Evaluation, Clustering & SHAP Interpretability
+Let's display the pre-generated model comparison, ROC curves, Confusion Matrices, K-Means PCA clusters, Decision Tree rules, and XGBoost SHAP summary plots."""
     )
 )
 
@@ -132,7 +170,7 @@ cells.append(
         """from IPython.display import Image, display
 
 plots_dir = PROJECT_ROOT / "artifacts" / "reports" / "plots"
-for plot_name in ["model_comparison.png", "roc_curves.png", "confusion_matrices.png", "shap_summary.png", "decision_tree.png"]:
+for plot_name in ["model_comparison.png", "roc_curves.png", "confusion_matrices.png", "kmeans_clustering.png", "shap_summary.png", "decision_tree.png"]:
     p = plots_dir / plot_name
     if p.exists():
         print(plot_name)
@@ -142,10 +180,10 @@ for plot_name in ["model_comparison.png", "roc_curves.png", "confusion_matrices.
 
 cells.append(
     nbf.v4.new_markdown_cell(
-        """### 4. Final Conclusion & Anti-Cheat Interpretation
-1. **Top Performers:** **XGBoost** achieved the highest **ROC-AUC (0.9819)** and **PR-AUC (0.9811)** with balanced Precision/Recall (91.3% / 91.3%), **Gradient Boosting** achieved the highest **Recall (95.65%)** (catching 90.5% of subtle selective-engine games), and **Logistic Regression** achieved strong linear accuracy (93.0%, F1 92.47%) because scaled move-accuracy metrics separate well.
-2. **False Positive Cost:** In real-world anti-cheat systems, falsely accusing an innocent human player (False Positive) carries severe reputational cost. Using probability calibration and requiring a high confidence threshold (e.g., `>= 75%` across ensemble consensus) minimizes False Positives while catching full-engine cheaters at 100% accuracy.
-3. **Elo Difficulty Effect:** Accuracy is highest below 1400 Elo (~97.7%) and naturally decreases above 1800 Elo (~75–81%) as strong human players play closer to engine-level precision—highlighting why multi-game aggregation is used in production fair-play systems."""
+        """### 6. Conclusion & Anti-Cheat Interpretation
+1. **Supervised Models (KNN + Tree/Margin Ensembles):** Comparing linear (Logistic Regression), distance-based (KNN), kernel-based (SVM), single-tree (Decision Tree), bagging (Random Forest), and boosting (Gradient Boosting, XGBoost) classifiers shows how gradient-boosted trees and scaled linear/margin models separate engine-assisted accuracy profiles from human play.
+2. **Unsupervised K-Means Clustering:** Without seeing any ground-truth labels, K-Means cleanly groups high-precision low-ACPL games into high-cheat-share clusters versus human clusters, validating the underlying feature structure.
+3. **Monte Carlo Uncertainty & False Positive Control:** Pairing supervised probabilities with Monte Carlo Elo-matched p-values minimizes false accusations against legitimate strong players by checking whether a game's ACPL/Top-1 combination is statistically rare for their stated Elo."""
     )
 )
 

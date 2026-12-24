@@ -69,6 +69,19 @@ export interface PlayerVerdict {
   primary_cheat_probability?: number;
   ensemble_cheat_probability: number;
   risk_level?: string;
+  kmeans_cluster?: number | null;
+  monte_carlo?: {
+    available: boolean;
+    n_simulations?: number;
+    joint_p_value?: number;
+    p_value_acpl?: number;
+    p_value_top1?: number;
+    z_score_acpl?: number;
+    expected_human_acpl_mean?: number;
+    expected_human_acpl_95?: [number, number];
+    expected_human_top1_95?: [number, number];
+    verdict?: string;
+  };
   predictions: ModelPrediction[];
 }
 
@@ -118,5 +131,25 @@ export interface EvaluationSummary {
   };
   models: ModelMetricRow[];
   feature_importance: { feature: string; importance: number; method: string }[];
+  unsupervised_kmeans?: {
+    optimal_k: number;
+    optimal_silhouette_train: number;
+    optimal_silhouette_test: number;
+    ari_optimal_k: number;
+    nmi_optimal_k: number;
+    ari_k2: number;
+    nmi_k2: number;
+    pca_explained_variance: number[];
+    k_sweep: { k: number; inertia: number; silhouette_train: number; silhouette_test: number }[];
+    cluster_profiles: {
+      cluster: number;
+      count: number;
+      cheat_rate: number;
+      mean_acpl: number;
+      mean_top1_match_rate: number;
+      mean_win_prob_loss: number;
+      mean_elo: number;
+    }[];
+  };
   plots: string[];
 }

@@ -57,7 +57,7 @@ export function App() {
                   : 'text-stone-400 hover:text-stone-200'
               }`}
             >
-              <BarChart3 className="w-3.5 h-3.5" /> 6-Model Benchmarks
+              <BarChart3 className="w-3.5 h-3.5" /> ML & Clustering Benchmarks
             </button>
           </nav>
         </div>

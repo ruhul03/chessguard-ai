@@ -36,11 +36,30 @@ def fetch_lichess_pgns(
     if output_pgn is None:
         output_pgn = RAW_DATA_DIR / "lichess_human_games.pgn"
 
+    collected: list[str] = []
+    seen_ids: set[str] = set()
+    players_pool: list[str] = []
+
     if output_pgn.exists():
         existing = _split_pgn_file(output_pgn, min_plies=min_plies)
-        if len(existing) >= target_games:
-            print(f"Using cached {len(existing)} human PGNs from {output_pgn}")
-            return existing[:target_games]
+        for pgn_str in existing:
+            g = chess.pgn.read_game(io.StringIO(pgn_str))
+            if g is None:
+                continue
+            site = g.headers.get("Site", "")
+            if site and site in seen_ids:
+                continue
+            if site:
+                seen_ids.add(site)
+            collected.append(pgn_str)
+            for k in ("White", "Black"):
+                pl = g.headers.get(k, "")
+                if pl and pl != "?":
+                    players_pool.append(pl)
+        if len(collected) >= target_games:
+            print(f"Using cached {len(collected)} human PGNs from {output_pgn}", flush=True)
+            return collected[:target_games]
+        print(f"Seeded {len(collected)} existing PGNs; fetching {target_games - len(collected)} more...", flush=True)
 
     resp = requests.get(LICHESS_TOURNAMENTS_API, timeout=20)
     resp.raise_for_status()
@@ -48,75 +67,108 @@ def fetch_lichess_pgns(
     finished = data.get("finished", [])
 
     # Prefer Blitz, Rapid, Classical Standard rated arenas (avoid UltraBullet/Bullet noise)
-    candidates = [
+    preferred = [
         t for t in finished
         if t.get("variant", {}).get("key") == "standard"
         and t.get("perf", {}).get("key") in {"blitz", "rapid", "classical"}
         and t.get("rated", True)
         and t.get("nbPlayers", 0) >= 15
     ]
-    # Fallback to all standard arenas if fewer than 3 found
-    if len(candidates) < 3:
-        candidates = [
-            t for t in finished
-            if t.get("variant", {}).get("key") == "standard"
-            and t.get("rated", True)
-            and t.get("nbPlayers", 0) >= 15
-        ]
+    other_standard = [
+        t for t in finished
+        if t.get("variant", {}).get("key") == "standard"
+        and t.get("rated", True)
+        and t.get("nbPlayers", 0) >= 15
+        and t not in preferred
+    ]
+    candidates = preferred + other_standard
 
-    collected: list[str] = []
-    seen_ids: set[str] = set()
-    max_per_tournament = max(100, target_games // 4)
+    max_per_tournament = max(250, target_games // 5)
+
+    def _consume_pgn_stream(url: str, params: dict[str, str], limit_count: int) -> int:
+        added = 0
+        with requests.get(
+            url,
+            params=params,
+            headers={"Accept": "application/x-chess-pgn"},
+            stream=True,
+            timeout=30,
+        ) as r:
+            if r.status_code != 200:
+                return 0
+            buf: list[str] = []
+            for raw_line in r.iter_lines(decode_unicode=True):
+                if raw_line is None:
+                    continue
+                buf.append(raw_line)
+                if raw_line == "" and len(buf) > 2 and not buf[-2].startswith("["):
+                    game = chess.pgn.read_game(io.StringIO("\n".join(buf)))
+                    buf.clear()
+                    if game is None:
+                        continue
+                    site = game.headers.get("Site", "")
+                    if site in seen_ids:
+                        continue
+                    if game.headers.get("Variant", "Standard") != "Standard":
+                        continue
+                    plies = sum(1 for _ in game.mainline_moves())
+                    if plies < min_plies:
+                        continue
+                    if not game.headers.get("WhiteElo", "").isdigit() or not game.headers.get("BlackElo", "").isdigit():
+                        continue
+                    seen_ids.add(site)
+                    for k in ("White", "Black"):
+                        pl = game.headers.get(k, "")
+                        if pl and pl != "?":
+                            players_pool.append(pl)
+                    exporter = chess.pgn.StringExporter(headers=True, variations=False, comments=False)
+                    collected.append(game.accept(exporter))
+                    added += 1
+                    if len(collected) >= target_games or added >= limit_count:
+                        break
+        return added
 
     for tourn in candidates:
         if len(collected) >= target_games:
             break
         tid = tourn["id"]
-        tourn_count = 0
-        url = f"https://lichess.org/api/tournament/{tid}/games"
         try:
-            with requests.get(
-                url,
-                params={"clocks": "false", "evals": "false", "opening": "false"},
-                headers={"Accept": "application/x-chess-pgn"},
-                stream=True,
-                timeout=30,
-            ) as r:
-                if r.status_code != 200:
-                    continue
-                buf: list[str] = []
-                for raw_line in r.iter_lines(decode_unicode=True):
-                    if raw_line is None:
-                        continue
-                    buf.append(raw_line)
-                    # A blank line after moves signals end of one PGN game
-                    if raw_line == "" and len(buf) > 2 and not buf[-2].startswith("["):
-                        game = chess.pgn.read_game(io.StringIO("\n".join(buf)))
-                        buf.clear()
-                        if game is None:
-                            continue
-                        site = game.headers.get("Site", "")
-                        if site in seen_ids:
-                            continue
-                        if game.headers.get("Variant", "Standard") != "Standard":
-                            continue
-                        plies = sum(1 for _ in game.mainline_moves())
-                        if plies < min_plies:
-                            continue
-                        if not game.headers.get("WhiteElo", "").isdigit() or not game.headers.get("BlackElo", "").isdigit():
-                            continue
-                        seen_ids.add(site)
-                        exporter = chess.pgn.StringExporter(headers=True, variations=False, comments=False)
-                        collected.append(game.accept(exporter))
-                        tourn_count += 1
-                        if len(collected) >= target_games or tourn_count >= max_per_tournament:
-                            break
+            _consume_pgn_stream(
+                f"https://lichess.org/api/tournament/{tid}/games",
+                {"clocks": "false", "evals": "false", "opening": "false"},
+                max_per_tournament,
+            )
             print(f"Fetched tournament {tid} ({tourn.get('fullName', '')}): total={len(collected)}", flush=True)
         except Exception as exc:
-            print(f"Skipping tournament {tid}: {exc}")
+            print(f"Skipping tournament {tid}: {exc}", flush=True)
+
+    # Top up from rated Blitz/Rapid/Classical games of players if tournaments weren't enough
+    if len(collected) < target_games and players_pool:
+        unique_players = list(dict.fromkeys(players_pool))
+        random.Random(42).shuffle(unique_players)
+        for username in unique_players:
+            if len(collected) >= target_games:
+                break
+            try:
+                _consume_pgn_stream(
+                    f"https://lichess.org/api/games/user/{username}",
+                    {
+                        "max": "25",
+                        "rated": "true",
+                        "perfType": "blitz,rapid,classical",
+                        "clocks": "false",
+                        "evals": "false",
+                        "opening": "false",
+                    },
+                    25,
+                )
+                if len(collected) % 100 < 25:
+                    print(f"Player backfill ({username}): total={len(collected)}", flush=True)
+            except Exception:
+                continue
 
     output_pgn.write_text("\n\n".join(collected), encoding="utf-8")
-    print(f"Saved {len(collected)} human PGNs to {output_pgn}")
+    print(f"Saved {len(collected)} human PGNs to {output_pgn}", flush=True)
     return collected
 
 
@@ -216,7 +268,7 @@ def generate_cheating_pgn(
     return new_game.accept(exporter)
 
 
-def _process_single_sample(task: dict[str, Any]) -> dict[str, Any] | None:
+def _process_single_sample(task: dict[str, Any]) -> list[dict[str, Any]]:
     """Worker function: optionally generate cheating PGN, analyze with Stockfish, extract features."""
     sf_path = Path(task["sf_path"])
     sample_id = task["sample_id"]
@@ -224,6 +276,7 @@ def _process_single_sample(task: dict[str, Any]) -> dict[str, Any] | None:
     label = task["label"]
     cheat_mode = task["cheat_mode"]
     target_color_str = task["color"]
+    both_sides = bool(task.get("both_sides", False))
     pgn_text = task["pgn"]
     analysis_time = task["analysis_time"]
 
@@ -243,37 +296,43 @@ def _process_single_sample(task: dict[str, Any]) -> dict[str, Any] | None:
             analysis = analyzer.analyze_pgn(
                 pgn_text,
                 time_per_ply=analysis_time,
-                depth=10,
+                depth=task.get("depth", 9),
                 multipv=3,
                 max_plies=110,
             )
 
-        feats = extract_player_features(analysis, color=target_color_str)
-        row: dict[str, Any] = {
-            "sample_id": sample_id,
-            "group_id": group_id,
-            "label": label,
-            "cheat_mode": cheat_mode,
-            "color": target_color_str,
-        }
-        for col in FEATURE_COLUMNS:
-            row[col] = feats[col]
-        return row
+        colors_to_extract = ["white", "black"] if (both_sides and label == 0) else [target_color_str]
+        out_rows: list[dict[str, Any]] = []
+        for col_str in colors_to_extract:
+            feats = extract_player_features(analysis, color=col_str)
+            row: dict[str, Any] = {
+                "sample_id": f"{sample_id}_{col_str[0]}" if both_sides else sample_id,
+                "group_id": group_id,
+                "label": label,
+                "cheat_mode": cheat_mode,
+                "color": col_str,
+            }
+            for col in FEATURE_COLUMNS:
+                row[col] = feats[col]
+            out_rows.append(row)
+        return out_rows
     except Exception as exc:
         print(f"[warn] Failed sample {sample_id}: {exc}")
-        return None
+        return []
 
 
 def build_dataset(
-    num_human_games: int = 300,
-    num_cheat_games: int = 300,
-    analysis_time: float = DEFAULT_ANALYSIS_TIME,
-    workers: int = 4,
+    num_human_games: int = 900,
+    num_cheat_games: int = 900,
+    analysis_time: float = 0.035,
+    depth: int = 9,
+    workers: int = 8,
     seed: int = 42,
 ) -> Path:
     """Build and cache the labeled tabular feature dataset in data/processed/features.csv."""
     PROCESSED_DATA_DIR.mkdir(parents=True, exist_ok=True)
     out_csv = PROCESSED_DATA_DIR / "features.csv"
+    ckpt_csv = PROCESSED_DATA_DIR / "features_checkpoint.csv"
     sf_path = find_stockfish_binary()
 
     total_needed = num_human_games + num_cheat_games
@@ -301,6 +360,7 @@ def build_dataset(
                 "color": color,
                 "pgn": pgn,
                 "analysis_time": analysis_time,
+                "depth": depth,
                 "sf_path": str(sf_path),
                 "seed": seed + idx,
             }
@@ -318,22 +378,30 @@ def build_dataset(
                 "color": color,
                 "pgn": pgn,
                 "analysis_time": analysis_time,
+                "depth": depth,
                 "sf_path": str(sf_path),
                 "seed": seed + 10000 + idx,
             }
         )
 
-    print(f"Processing {len(tasks)} games ({len(human_pool)} human, {len(cheat_pool)} engine-assisted) with {workers} workers...")
+    print(
+        f"Processing {len(tasks)} games ({len(human_pool)} human, {len(cheat_pool)} engine-assisted) "
+        f"with {workers} workers (depth={depth}, time={analysis_time}s)...",
+        flush=True,
+    )
     rows: list[dict[str, Any]] = []
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as executor:
-        for i, res in enumerate(executor.map(_process_single_sample, tasks), start=1):
-            if res is not None:
-                rows.append(res)
-            if i % 25 == 0 or i == len(tasks):
-                print(f"  Progress: {i}/{len(tasks)} completed ({len(rows)} valid rows)")
+        for i, res_list in enumerate(executor.map(_process_single_sample, tasks), start=1):
+            if res_list:
+                rows.extend(res_list)
+            if i % 50 == 0 or i == len(tasks):
+                pd.DataFrame(rows).to_csv(ckpt_csv, index=False)
+                print(f"  Progress: {i}/{len(tasks)} completed ({len(rows)} valid rows)", flush=True)
 
     df = pd.DataFrame(rows)
     df.to_csv(out_csv, index=False)
+    if ckpt_csv.exists():
+        ckpt_csv.unlink()
 
     # Also save a few sample PGNs (1 human + 1 simulated full cheat) for quick GUI demos
     samples_path = PROCESSED_DATA_DIR / "sample_pgns.json"
@@ -349,23 +417,140 @@ def build_dataset(
         "cheating_game": sample_cheat,
     }
     samples_path.write_text(json.dumps(samples, indent=2), encoding="utf-8")
-    print(f"Saved dataset ({len(df)} rows) to {out_csv} and sample PGNs to {samples_path}")
+    print(f"Saved dataset ({len(df)} rows) to {out_csv} and sample PGNs to {samples_path}", flush=True)
+    return out_csv
+
+
+def expand_dataset(
+    add_dual_human: int = 300,
+    add_cheat: int = 600,
+    analysis_time: float = 0.035,
+    depth: int = 9,
+    workers: int = 10,
+    seed: int = 99,
+) -> Path:
+    """Incrementally expand existing data/processed/features.csv without recomputing existing rows."""
+    out_csv = PROCESSED_DATA_DIR / "features.csv"
+    if not out_csv.exists():
+        return build_dataset(
+            num_human_games=add_dual_human * 2,
+            num_cheat_games=add_cheat,
+            analysis_time=analysis_time,
+            depth=depth,
+            workers=workers,
+            seed=seed,
+        )
+
+    existing_df = pd.read_csv(out_csv)
+    sf_path = find_stockfish_binary()
+    ckpt_csv = PROCESSED_DATA_DIR / "features_expand_checkpoint.csv"
+
+    raw_pgn_path = RAW_DATA_DIR / "lichess_human_games.pgn"
+    existing_raw_count = len(_split_pgn_file(raw_pgn_path, min_plies=44)) if raw_pgn_path.exists() else 0
+    new_needed = add_dual_human + add_cheat
+    total_target = existing_raw_count + new_needed
+
+    all_pgns = fetch_lichess_pgns(target_games=total_target, min_plies=44)
+    fresh_pgns = all_pgns[existing_raw_count:]
+    if len(fresh_pgns) < new_needed:
+        print(f"[warn] Requested {new_needed} fresh PGNs, got {len(fresh_pgns)}", flush=True)
+
+    rng = random.Random(seed)
+    rng.shuffle(fresh_pgns)
+
+    h_count = min(add_dual_human, len(fresh_pgns) // 3)
+    human_pool = fresh_pgns[:h_count]
+    cheat_pool = fresh_pgns[h_count : h_count + add_cheat]
+
+    tasks: list[dict[str, Any]] = []
+    offset_h = int((existing_df["label"] == 0).sum())
+    offset_c = int((existing_df["label"] == 1).sum())
+
+    for idx, pgn in enumerate(human_pool):
+        tasks.append(
+            {
+                "sample_id": f"human_{offset_h + idx:04d}",
+                "group_id": f"game_h_{offset_h + idx:04d}",
+                "label": 0,
+                "cheat_mode": "human",
+                "color": "white",
+                "both_sides": True,
+                "pgn": pgn,
+                "analysis_time": analysis_time,
+                "depth": depth,
+                "sf_path": str(sf_path),
+                "seed": seed + idx,
+            }
+        )
+
+    for idx, pgn in enumerate(cheat_pool):
+        color = "white" if idx % 2 == 0 else "black"
+        mode = "full" if idx % 2 == 0 else "selective"
+        tasks.append(
+            {
+                "sample_id": f"cheat_{mode}_{offset_c + idx:04d}",
+                "group_id": f"game_c_{offset_c + idx:04d}",
+                "label": 1,
+                "cheat_mode": mode,
+                "color": color,
+                "both_sides": False,
+                "pgn": pgn,
+                "analysis_time": analysis_time,
+                "depth": depth,
+                "sf_path": str(sf_path),
+                "seed": seed + 20000 + idx,
+            }
+        )
+
+    print(
+        f"Expanding existing {len(existing_df)} rows with {len(human_pool)} dual-side human games "
+        f"(+{len(human_pool) * 2} rows) and {len(cheat_pool)} engine games (+{len(cheat_pool)} rows)...",
+        flush=True,
+    )
+    new_rows: list[dict[str, Any]] = []
+    with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as executor:
+        for i, res_list in enumerate(executor.map(_process_single_sample, tasks), start=1):
+            if res_list:
+                new_rows.extend(res_list)
+            if i % 50 == 0 or i == len(tasks):
+                pd.DataFrame(new_rows).to_csv(ckpt_csv, index=False)
+                print(f"  Expand progress: {i}/{len(tasks)} tasks (+{len(new_rows)} rows)", flush=True)
+
+    combined = pd.concat([existing_df, pd.DataFrame(new_rows)], ignore_index=True)
+    combined.to_csv(out_csv, index=False)
+    if ckpt_csv.exists():
+        ckpt_csv.unlink()
+    print(f"Expanded dataset saved: {len(combined)} total rows in {out_csv}", flush=True)
     return out_csv
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build chess cheating detection dataset.")
-    parser.add_argument("--human", type=int, default=250, help="Number of human games")
-    parser.add_argument("--cheat", type=int, default=250, help="Number of engine-assisted games")
-    parser.add_argument("--time", type=float, default=DEFAULT_ANALYSIS_TIME, help="Stockfish seconds per ply")
-    parser.add_argument("--workers", type=int, default=4, help="Parallel worker processes")
+    parser.add_argument("--human", type=int, default=900, help="Number of human games")
+    parser.add_argument("--cheat", type=int, default=900, help="Number of engine-assisted games")
+    parser.add_argument("--time", type=float, default=0.035, help="Stockfish seconds per ply")
+    parser.add_argument("--depth", type=int, default=9, help="Stockfish max depth per ply")
+    parser.add_argument("--workers", type=int, default=8, help="Parallel worker processes")
+    parser.add_argument("--expand", action="store_true", help="Expand existing features.csv instead of rebuilding")
+    parser.add_argument("--add-dual-human", type=int, default=300, help="Dual-side human games to add in --expand mode")
+    parser.add_argument("--add-cheat", type=int, default=600, help="Engine-assisted games to add in --expand mode")
     args = parser.parse_args()
-    build_dataset(
-        num_human_games=args.human,
-        num_cheat_games=args.cheat,
-        analysis_time=args.time,
-        workers=args.workers,
-    )
+    if args.expand:
+        expand_dataset(
+            add_dual_human=args.add_dual_human,
+            add_cheat=args.add_cheat,
+            analysis_time=args.time,
+            depth=args.depth,
+            workers=args.workers,
+        )
+    else:
+        build_dataset(
+            num_human_games=args.human,
+            num_cheat_games=args.cheat,
+            analysis_time=args.time,
+            depth=args.depth,
+            workers=args.workers,
+        )
 
 
 if __name__ == "__main__":

@@ -124,11 +124,47 @@ const PlayerVerdictCard: React.FC<{
         </div>
       </div>
 
-      {/* All 6 ML Models Breakdown */}
+      {/* Monte Carlo & Unsupervised K-Means Diagnostics */}
+      {(verdict?.monte_carlo?.available || verdict?.kmeans_cluster !== null) && (
+        <div className="mb-3 rounded-lg bg-[#181714] border border-stone-800 p-2.5 text-[11px] space-y-1">
+          {verdict?.monte_carlo?.available && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-stone-400">
+                Monte Carlo ({verdict.monte_carlo.n_simulations} trials):
+              </span>
+              <span
+                className={`font-semibold ${
+                  (verdict.monte_carlo.joint_p_value ?? 1) < 0.05
+                    ? 'text-amber-300'
+                    : 'text-emerald-300'
+                }`}
+              >
+                p={verdict.monte_carlo.joint_p_value?.toFixed(4)} • Z={verdict.monte_carlo.z_score_acpl} ({verdict.monte_carlo.verdict})
+              </span>
+            </div>
+          )}
+          {verdict?.monte_carlo?.expected_human_acpl_95 && (
+            <div className="flex justify-between text-stone-500">
+              <span>Expected Human ACPL (95% CI):</span>
+              <span>
+                {verdict.monte_carlo.expected_human_acpl_95[0]} – {verdict.monte_carlo.expected_human_acpl_95[1]}
+              </span>
+            </div>
+          )}
+          {verdict?.kmeans_cluster !== null && verdict?.kmeans_cluster !== undefined && (
+            <div className="flex justify-between text-stone-400">
+              <span>Unsupervised K-Means Archetype:</span>
+              <span className="font-mono text-sky-300">Cluster #{verdict.kmeans_cluster}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* All 7 Supervised ML Models Breakdown */}
       {verdict?.loaded ? (
         <div className="space-y-1.5">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-stone-400 mb-1">
-            All 6 ML Model Verdicts
+            All {verdict.predictions.length} Supervised ML Model Verdicts
           </div>
           {verdict.predictions.map((pred) => (
             <div key={pred.key} className="text-xs">

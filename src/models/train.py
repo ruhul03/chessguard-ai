@@ -12,21 +12,27 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
+from sklearn.cluster import KMeans
+from sklearn.decomposition import PCA
 from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
+    adjusted_rand_score,
     average_precision_score,
     confusion_matrix,
     f1_score,
+    normalized_mutual_info_score,
     precision_score,
     recall_score,
     roc_auc_score,
     roc_curve,
+    silhouette_score,
 )
 from sklearn.model_selection import GridSearchCV, GroupShuffleSplit, StratifiedGroupKFold
+from sklearn.neighbors import KNeighborsClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
@@ -99,6 +105,22 @@ def _build_model_specs() -> list[dict[str, Any]]:
                 "clf__n_estimators": [150, 300],
                 "clf__max_depth": [6, 10, None],
                 "clf__min_samples_leaf": [2, 5],
+            },
+        },
+        {
+            "key": "knn",
+            "name": "KNN",
+            "pipeline": Pipeline(
+                [
+                    ("imputer", SimpleImputer(strategy="median")),
+                    ("scaler", StandardScaler()),
+                    ("clf", KNeighborsClassifier()),
+                ]
+            ),
+            "param_grid": {
+                "clf__n_neighbors": [5, 9, 15, 25],
+                "clf__weights": ["uniform", "distance"],
+                "clf__metric": ["euclidean", "manhattan"],
             },
         },
         {
@@ -267,6 +289,14 @@ def train_and_evaluate(dataset_csv: Path | None = None) -> dict[str, Any]:
     xgb_pipe = trained_models["xgboost"]
     feature_importance = _compute_feature_importance(xgb_pipe, X_test, y_test)
 
+    # Unsupervised Learning: K-Means Clustering & PCA Visualization
+    kmeans_report = _run_kmeans_clustering(
+        X_train=X_train,
+        X_test=X_test,
+        df_test=df_test,
+        y_test=y_test,
+    )
+
     # Generate visual artifacts for report & frontend
     _save_plots(
         results=results,
@@ -289,12 +319,144 @@ def train_and_evaluate(dataset_csv: Path | None = None) -> dict[str, Any]:
         },
         "models": results,
         "feature_importance": feature_importance,
+        "unsupervised_kmeans": kmeans_report,
     }
 
     summary_path = REPORTS_DIR / "evaluation_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"\nSaved full evaluation summary to {summary_path}")
     return summary
+
+
+def _run_kmeans_clustering(
+    X_train: pd.DataFrame,
+    X_test: pd.DataFrame,
+    df_test: pd.DataFrame,
+    y_test: np.ndarray,
+) -> dict[str, Any]:
+    """Unsupervised K-Means clustering on standardized features + 2D PCA projection."""
+    print("\n=== Unsupervised Learning: K-Means Clustering (k=2..8) ===")
+    prep = Pipeline(
+        [
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler()),
+        ]
+    )
+    X_tr_scaled = prep.fit_transform(X_train)
+    X_te_scaled = prep.transform(X_test)
+
+    k_sweep: list[dict[str, Any]] = []
+    fitted_by_k: dict[int, KMeans] = {}
+    for k in range(2, 9):
+        km = KMeans(n_clusters=k, n_init=20, random_state=42)
+        tr_labels = km.fit_predict(X_tr_scaled)
+        te_labels = km.predict(X_te_scaled)
+        sil_tr = float(silhouette_score(X_tr_scaled, tr_labels))
+        sil_te = float(silhouette_score(X_te_scaled, te_labels))
+        k_sweep.append(
+            {
+                "k": k,
+                "inertia": round(float(km.inertia_), 2),
+                "silhouette_train": round(sil_tr, 4),
+                "silhouette_test": round(sil_te, 4),
+            }
+        )
+        fitted_by_k[k] = km
+
+    best_entry = max(k_sweep, key=lambda d: d["silhouette_train"])
+    optimal_k = int(best_entry["k"])
+    best_km = fitted_by_k[optimal_k]
+    joblib.dump({"prep": prep, "kmeans": best_km}, MODELS_DIR / "kmeans_clustering.joblib")
+
+    test_clusters = best_km.predict(X_te_scaled)
+    ari = float(adjusted_rand_score(y_test, test_clusters))
+    nmi = float(normalized_mutual_info_score(y_test, test_clusters))
+
+    # Also compute k=2 binary separation alignment if optimal_k != 2
+    km2 = fitted_by_k[2]
+    test_c2 = km2.predict(X_te_scaled)
+    ari_k2 = float(adjusted_rand_score(y_test, test_c2))
+    nmi_k2 = float(normalized_mutual_info_score(y_test, test_c2))
+
+    # Describe clusters by domain feature means on test set
+    cluster_profiles: list[dict[str, Any]] = []
+    for cid in range(optimal_k):
+        mask = test_clusters == cid
+        if mask.sum() == 0:
+            continue
+        sub = df_test.iloc[mask]
+        cheat_rate = float(np.mean(y_test[mask]))
+        cluster_profiles.append(
+            {
+                "cluster": int(cid),
+                "count": int(mask.sum()),
+                "cheat_rate": round(cheat_rate, 4),
+                "mean_acpl": round(float(sub["acpl"].mean()), 2),
+                "mean_top1_match_rate": round(float(sub["top1_match_rate"].mean()), 4),
+                "mean_win_prob_loss": round(float(sub["mean_win_prob_loss"].mean()), 5),
+                "mean_elo": round(float(sub["player_elo"].mean()), 1),
+            }
+        )
+
+    # 2D PCA fitted strictly on X_train_scaled
+    pca = PCA(n_components=2, random_state=42)
+    pca.fit(X_tr_scaled)
+    X_te_pca = pca.transform(X_te_scaled)
+    var_ratio = [round(float(v), 4) for v in pca.explained_variance_ratio_]
+
+    fig, axes = plt.subplots(1, 3, figsize=(16, 4.8))
+    # Panel 1: Silhouette vs k
+    ks = [d["k"] for d in k_sweep]
+    sils = [d["silhouette_train"] for d in k_sweep]
+    axes[0].plot(ks, sils, marker="o", lw=2, color="#10b981")
+    axes[0].axvline(optimal_k, color="#f59e0b", ls="--", label=f"Optimal k={optimal_k}")
+    axes[0].set_title("K-Means Silhouette Score vs. k", fontweight="bold")
+    axes[0].set_xlabel("Number of Clusters (k)")
+    axes[0].set_ylabel("Silhouette Score")
+    axes[0].legend()
+
+    # Panel 2: PCA colored by K-Means Cluster
+    scatter_df = pd.DataFrame(
+        {
+            "PC1": X_te_pca[:, 0],
+            "PC2": X_te_pca[:, 1],
+            "Cluster": [f"Cluster {c}" for c in test_clusters],
+            "True Mode": df_test["cheat_mode"].to_numpy()
+            if "cheat_mode" in df_test.columns
+            else ["Cheat" if y == 1 else "Human" for y in y_test],
+        }
+    )
+    sns.scatterplot(data=scatter_df, x="PC1", y="PC2", hue="Cluster", palette="Set2", alpha=0.8, ax=axes[1])
+    axes[1].set_title(f"2D PCA by K-Means Cluster (k={optimal_k})", fontweight="bold")
+    axes[1].set_xlabel(f"PC1 ({var_ratio[0]*100:.1f}% var)")
+    axes[1].set_ylabel(f"PC2 ({var_ratio[1]*100:.1f}% var)")
+
+    # Panel 3: PCA colored by True Label/Mode
+    sns.scatterplot(data=scatter_df, x="PC1", y="PC2", hue="True Mode", palette="Dark2", alpha=0.8, ax=axes[2])
+    axes[2].set_title("2D PCA by True Game Mode", fontweight="bold")
+    axes[2].set_xlabel(f"PC1 ({var_ratio[0]*100:.1f}% var)")
+    axes[2].set_ylabel(f"PC2 ({var_ratio[1]*100:.1f}% var)")
+
+    plt.tight_layout()
+    plt.savefig(PLOTS_DIR / "kmeans_clustering.png", dpi=180)
+    plt.close()
+
+    print(
+        f"K-Means optimal k={optimal_k} (silhouette={best_entry['silhouette_train']:.4f}, "
+        f"ARI={ari:.4f}, NMI={nmi:.4f}; k=2 ARI={ari_k2:.4f})"
+    )
+    return {
+        "optimal_k": optimal_k,
+        "optimal_silhouette_train": best_entry["silhouette_train"],
+        "optimal_silhouette_test": best_entry["silhouette_test"],
+        "ari_optimal_k": round(ari, 4),
+        "nmi_optimal_k": round(nmi, 4),
+        "ari_k2": round(ari_k2, 4),
+        "nmi_k2": round(nmi_k2, 4),
+        "pca_explained_variance": var_ratio,
+        "k_sweep": k_sweep,
+        "cluster_profiles": cluster_profiles,
+    }
 
 
 def _compute_slice_metrics(
@@ -389,21 +551,26 @@ def _save_plots(
     plt.close()
 
     # 2. ROC Curves
-    plt.figure(figsize=(8, 6))
+    plt.figure(figsize=(8.5, 6))
     for item in roc_data:
         plt.plot(item["fpr"], item["tpr"], lw=2, label=f"{item['name']} (AUC={item['auc']:.3f})")
     plt.plot([0, 1], [0, 1], "k--", alpha=0.5, label="Random Chance")
     plt.xlabel("False Positive Rate (Innocent Flagged)")
     plt.ylabel("True Positive Rate (Cheater Caught)")
-    plt.title("ROC Curves Across 6 ML Models", fontsize=13, fontweight="bold")
+    plt.title(f"ROC Curves Across {len(roc_data)} Supervised Models", fontsize=13, fontweight="bold")
     plt.legend(loc="lower right", fontsize=9)
     plt.tight_layout()
     plt.savefig(PLOTS_DIR / "roc_curves.png", dpi=180)
     plt.close()
 
-    # 3. Confusion Matrices grid (2x3)
-    fig, axes = plt.subplots(2, 3, figsize=(13, 8))
-    for ax, (name, cm) in zip(axes.flat, cm_data.items()):
+    # 3. Confusion Matrices grid (2x4 for 7 models)
+    n_models = len(cm_data)
+    ncols = 4 if n_models > 6 else 3
+    nrows = (n_models + ncols - 1) // ncols
+    fig, axes = plt.subplots(nrows, ncols, figsize=(4.2 * ncols, 3.8 * nrows))
+    flat_axes = list(axes.flat)
+    for idx, (name, cm) in enumerate(cm_data.items()):
+        ax = flat_axes[idx]
         sns.heatmap(
             cm,
             annot=True,
@@ -417,6 +584,8 @@ def _save_plots(
         ax.set_title(name, fontsize=11, fontweight="bold")
         ax.set_xlabel("Predicted")
         ax.set_ylabel("Actual")
+    for j in range(n_models, len(flat_axes)):
+        flat_axes[j].axis("off")
     plt.suptitle("Confusion Matrices (Test Set)", fontsize=14, fontweight="bold")
     plt.tight_layout()
     plt.savefig(PLOTS_DIR / "confusion_matrices.png", dpi=180)

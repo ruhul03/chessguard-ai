@@ -73,11 +73,14 @@ def test_api_endpoints_and_websocket() -> None:
     assert body["total_plies"] == 33
     assert "white_report" in body and "black_report" in body
     assert body["white_report"]["verdict"]["loaded"] is True
-    assert len(body["white_report"]["verdict"]["predictions"]) == 6
+    assert len(body["white_report"]["verdict"]["predictions"]) == 7
+    assert body["white_report"]["verdict"]["monte_carlo"]["available"] is True
+    assert body["white_report"]["verdict"]["kmeans_cluster"] is not None
 
     metrics_res = client.get("/api/model-metrics")
     assert metrics_res.status_code == 200
-    assert len(metrics_res.json()["models"]) == 6
+    assert len(metrics_res.json()["models"]) == 7
+    assert "unsupervised_kmeans" in metrics_res.json()
 
     with client.websocket_connect("/ws/live-analysis") as ws:
         ws.send_json({"fen": chess.STARTING_FEN, "multipv": 3, "time_limit": 0.05})
