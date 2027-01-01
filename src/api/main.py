@@ -51,10 +51,15 @@ app.add_middleware(
 
 
 @app.middleware("http")
-async def _no_cache_html(request: Any, call_next: Callable[[Any], Any]) -> Any:
+async def _static_cache_headers(request: Any, call_next: Callable[[Any], Any]) -> Any:
     response = await call_next(request)
-    if request.url.path in ("/", "/index.html"):
+    path = request.url.path
+    if path in ("/", "/index.html"):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    elif path.startswith("/assets/"):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif path.startswith("/sounds/") or path in ("/favicon.svg", "/favicon.ico"):
+        response.headers["Cache-Control"] = "public, max-age=86400"
     return response
 
 if PLOTS_DIR.exists():
