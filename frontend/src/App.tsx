@@ -189,6 +189,13 @@ export function App() {
           </div>
         )}
       </main>
+
+      <footer className="border-t border-stone-800/80 bg-[#181714] py-3 px-4 sm:px-6 text-[11px] text-stone-500">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+          <span>ChessGuard AI • Stockfish 19 MultiPV + 7 ML Classifiers + K-Means + Monte Carlo</span>
+          <span>Keyboard shortcuts: ← / → Step moves • Space Auto-play • Esc Clear selection</span>
+        </div>
+      </footer>
     </div>
   );
 }

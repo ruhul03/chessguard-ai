@@ -112,8 +112,15 @@ export const ModelComparisonTab: React.FC = () => {
 
   if (loading) {
     return (
-      <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-8 text-center text-sm text-stone-400">
-        Loading ML evaluation benchmarks...
+      <div className="space-y-4">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          {[1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="h-20 rounded-xl bg-[#211f1c] border border-stone-800 animate-pulse" />
+          ))}
+        </div>
+        <div className="h-64 rounded-xl bg-[#211f1c] border border-stone-800 animate-pulse flex items-center justify-center text-xs text-stone-400">
+          Loading ML evaluation benchmarks...
+        </div>
       </div>
     );
   }
@@ -492,6 +499,7 @@ export const ModelComparisonTab: React.FC = () => {
               onClick={() => setZoomPlot(null)}
               className="absolute top-3 right-3 p-2 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-200 cursor-pointer"
               title="Close (Esc)"
+              aria-label="Close figure preview"
             >
               <X className="w-4 h-4" />
             </button>

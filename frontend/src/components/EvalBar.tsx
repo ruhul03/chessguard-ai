@@ -26,22 +26,22 @@ export const EvalBar: React.FC<EvalBarProps> = ({
         {orientation === 'white' ? (
           <>
             <div
-              className="w-full bg-stone-900 transition-all duration-300 ease-out"
+              className="w-full bg-stone-900 transition-all duration-150 ease-out"
               style={{ height: `${100 - whiteShare}%` }}
             />
             <div
-              className="w-full bg-stone-100 transition-all duration-300 ease-out"
+              className="w-full bg-stone-100 transition-all duration-150 ease-out"
               style={{ height: `${whiteShare}%` }}
             />
           </>
         ) : (
           <>
             <div
-              className="w-full bg-stone-100 transition-all duration-300 ease-out"
+              className="w-full bg-stone-100 transition-all duration-150 ease-out"
               style={{ height: `${whiteShare}%` }}
             />
             <div
-              className="w-full bg-stone-900 transition-all duration-300 ease-out"
+              className="w-full bg-stone-900 transition-all duration-150 ease-out"
               style={{ height: `${100 - whiteShare}%` }}
             />
           </>

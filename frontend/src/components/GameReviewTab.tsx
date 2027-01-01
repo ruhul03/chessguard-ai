@@ -129,7 +129,7 @@ const ChessComComparisonCard: React.FC<{
   black: SideReviewSummary;
   activeTagFilter: ReviewTag | null;
   onToggleTagFilter: (tag: ReviewTag) => void;
-}> = ({
+}> = React.memo(({
   whiteName,
   blackName,
   whiteElo,
@@ -243,7 +243,7 @@ const ChessComComparisonCard: React.FC<{
       </div>
     </div>
   );
-};
+});
 
 interface GameReviewTabProps {
   externalPgn?: {
@@ -290,6 +290,11 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
   const [retryBoardFen, setRetryBoardFen] = useState<string | null>(null);
   const [retrySelectedSq, setRetrySelectedSq] = useState<string | null>(null);
   const handledExternalNonceRef = useRef<number | null>(null);
+  const activeMoveBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    activeMoveBtnRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [selectedPlyIdx]);
 
   const runReview = useCallback(
     async (sourcePgn: string) => {
@@ -775,6 +780,43 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
   const bottomSide = orientation === 'white' ? 'white' : 'black';
   const themePalette = BOARD_THEMES[boardTheme];
 
+  const handleToggleTagFilter = useCallback(
+    (tag: ReviewTag) => setTagFilter((cur) => (cur === tag ? null : tag)),
+    []
+  );
+
+  const darkSqStyle = useMemo(
+    () => ({ backgroundColor: themePalette.dark }),
+    [themePalette.dark]
+  );
+  const lightSqStyle = useMemo(
+    () => ({ backgroundColor: themePalette.light }),
+    [themePalette.light]
+  );
+
+  const chessboardOptions = useMemo(
+    () => ({
+      position: displayedFen,
+      boardOrientation: orientation,
+      animationDurationInMs: 110,
+      allowDragging: retryMode,
+      arrows,
+      squareStyles,
+      darkSquareStyle: darkSqStyle,
+      lightSquareStyle: lightSqStyle,
+      onPieceDrop: ({
+        sourceSquare,
+        targetSquare,
+      }: {
+        sourceSquare: string;
+        targetSquare: string | null;
+      }) => (retryMode && targetSquare ? handleRetryDrop(sourceSquare, targetSquare) : false),
+      onSquareClick: handleRetrySquareClick,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [arrows, darkSqStyle, displayedFen, lightSqStyle, orientation, retryMode, squareStyles]
+  );
+
   return (
     <div className="space-y-6">
       {/* Game Review Input & Controls */}
@@ -838,7 +880,14 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
               type="text"
               value={lichessUrl}
               onChange={(e) => setLichessUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && lichessUrl.trim() && !fetchingLichess) {
+                  e.preventDefault();
+                  void fetchLichessGame();
+                }
+              }}
               placeholder="Import Lichess URL or 8-char Game ID..."
+              aria-label="Lichess URL or Game ID"
               className="w-full py-1.5 bg-transparent text-xs text-stone-200 focus:outline-none"
             />
           </div>
@@ -907,6 +956,16 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
         </div>
       </div>
 
+      {!reviewData && !loading && (
+        <div className="rounded-xl bg-[#211f1c] border border-stone-800/80 p-8 text-center space-y-2">
+          <Award className="w-8 h-8 text-emerald-400/80 mx-auto" />
+          <h3 className="text-sm font-semibold text-stone-100">Ready for Chess.com-Style Game Review</h3>
+          <p className="text-xs text-stone-400 max-w-lg mx-auto">
+            Pick a classic grandmaster game, import a Lichess game URL, or paste any PGN above, then click <strong className="text-stone-200">Start Game Review</strong> for accuracy scores, corner badges, coach insights, and interactive mistake retries.
+          </p>
+        </div>
+      )}
+
       {/* Review Output */}
       {reviewData && (
         <>
@@ -957,7 +1016,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
             white={reviewData.game_review.white}
             black={reviewData.game_review.black}
             activeTagFilter={tagFilter}
-            onToggleTagFilter={(tag) => setTagFilter((cur) => (cur === tag ? null : tag))}
+            onToggleTagFilter={handleToggleTagFilter}
           />
 
           {/* Key Turning Points Strip */}
@@ -1014,22 +1073,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                 <div className="flex flex-col items-center gap-2 w-full max-w-[460px]">
                   {renderPlayerBar(topSide)}
                   <div className="relative w-full aspect-square rounded-lg overflow-hidden border border-stone-700 shadow-2xl">
-                    <Chessboard
-                      options={{
-                        position: displayedFen,
-                        boardOrientation: orientation,
-                        allowDragging: retryMode,
-                        arrows,
-                        squareStyles,
-                        darkSquareStyle: { backgroundColor: themePalette.dark },
-                        lightSquareStyle: { backgroundColor: themePalette.light },
-                        onPieceDrop: ({ sourceSquare, targetSquare }) =>
-                          retryMode && targetSquare
-                            ? handleRetryDrop(sourceSquare, targetSquare)
-                            : false,
-                        onSquareClick: handleRetrySquareClick,
-                      }}
-                    />
+                    <Chessboard options={chessboardOptions} />
 
                     {/* Chess.com-style Destination Square Corner Icon Stamp */}
                     {cornerBadgePos && (
@@ -1350,6 +1394,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                       )}
                       <Area
                         type="monotone"
+                        isAnimationActive={false}
                         dataKey={chartMetric === 'advantage' ? 'advantage' : 'whiteWinPct'}
                         name={chartMetric === 'advantage' ? 'Eval (White +)' : 'White Win %'}
                         stroke={chartMetric === 'advantage' ? '#e7e5e4' : '#10b981'}
@@ -1388,6 +1433,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                         <span className="col-span-2 text-stone-500 pl-1">{pair.moveNumber}.</span>
                         {pair.white && (
                           <button
+                            ref={pair.wIdx === selectedPlyIdx ? activeMoveBtnRef : undefined}
                             onClick={() => {
                               setAutoPlay(false);
                               selectPly(pair.wIdx, true);
@@ -1406,6 +1452,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                         )}
                         {pair.black && (
                           <button
+                            ref={pair.bIdx === selectedPlyIdx ? activeMoveBtnRef : undefined}
                             onClick={() => {
                               setAutoPlay(false);
                               selectPly(pair.bIdx, true);

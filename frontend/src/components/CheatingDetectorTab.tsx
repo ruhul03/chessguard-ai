@@ -310,6 +310,11 @@ export const CheatingDetectorTab: React.FC<{
   const [chartMode, setChartMode] = useState<'win' | 'cpl' | 'time'>('win');
   const [muted, setMuted] = useState<boolean>(false);
   const handledExternalNonceRef = useRef<number | null>(null);
+  const activeMoveBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    activeMoveBtnRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [selectedPlyIdx]);
 
   const loadSample = async (
     kind: 'human_game' | 'cheating_game' | 'selective_cheating_game'
@@ -822,7 +827,14 @@ export const CheatingDetectorTab: React.FC<{
               type="text"
               value={lichessUrl}
               onChange={(e) => setLichessUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && lichessUrl.trim() && !fetchingLichess) {
+                  e.preventDefault();
+                  void fetchLichessGame();
+                }
+              }}
               placeholder="Import from Lichess URL or 8-char Game ID (e.g. https://lichess.org/abcdef12)"
+              aria-label="Lichess URL or Game ID"
               className="w-full py-1.5 bg-transparent text-xs text-stone-200 focus:outline-none"
             />
           </div>
@@ -1077,6 +1089,7 @@ export const CheatingDetectorTab: React.FC<{
                       options={{
                         position: currentFen,
                         boardOrientation: orientation,
+                        animationDurationInMs: 110,
                         allowDragging: false,
                         arrows,
                         squareStyles,
@@ -1271,6 +1284,7 @@ export const CheatingDetectorTab: React.FC<{
                         />
                         <Area
                           type="monotone"
+                          isAnimationActive={false}
                           dataKey="whiteWinPct"
                           name="White Win %"
                           stroke="#10b981"
@@ -1298,6 +1312,7 @@ export const CheatingDetectorTab: React.FC<{
                           }}
                         />
                         <Bar
+                          isAnimationActive={false}
                           dataKey={chartMode === 'time' ? 'moveTimeSec' : 'cpl'}
                           name={chartMode === 'time' ? 'Move Time (s)' : 'Centipawn Loss'}
                           fill={chartMode === 'time' ? '#38bdf8' : '#f59e0b'}
@@ -1320,6 +1335,7 @@ export const CheatingDetectorTab: React.FC<{
                       <span className="col-span-2 text-stone-500 pl-1">{pair.moveNumber}.</span>
                       {pair.white && (
                         <button
+                          ref={pair.wIdx === selectedPlyIdx ? activeMoveBtnRef : undefined}
                           onClick={() => setSelectedPlyIdx(pair.wIdx)}
                           className={`col-span-5 flex items-center justify-between px-2 py-1 rounded text-left cursor-pointer ${
                             pair.wIdx === selectedPlyIdx
@@ -1339,6 +1355,7 @@ export const CheatingDetectorTab: React.FC<{
                       )}
                       {pair.black && (
                         <button
+                          ref={pair.bIdx === selectedPlyIdx ? activeMoveBtnRef : undefined}
                           onClick={() => setSelectedPlyIdx(pair.bIdx)}
                           className={`col-span-5 flex items-center justify-between px-2 py-1 rounded text-left cursor-pointer ${
                             pair.bIdx === selectedPlyIdx

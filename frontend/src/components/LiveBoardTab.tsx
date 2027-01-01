@@ -391,6 +391,10 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
       } else if (e.key === 'End') {
         e.preventDefault();
         setViewIndex(-1);
+      } else if (e.key === 'Escape') {
+        setSelectedSquare(null);
+        setPremove(null);
+        setPendingPromotion(null);
       }
     };
     window.addEventListener('keydown', handleKey);
@@ -1035,6 +1039,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
                 options={{
                   position: currentFen,
                   boardOrientation: orientation,
+                  animationDurationInMs: 110,
                   arrows,
                   squareStyles,
                   allowDrawingArrows: true,
@@ -1644,7 +1649,14 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
                 type="text"
                 value={fenInput}
                 onChange={(e) => setFenInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    loadFen();
+                  }
+                }}
                 placeholder="Load custom FEN..."
+                aria-label="Custom FEN input"
                 className="flex-1 bg-[#161512] border border-stone-700 rounded-lg px-2.5 py-1.5 text-xs text-stone-200 focus:outline-none focus:border-emerald-500"
               />
               <button
