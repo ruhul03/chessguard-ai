@@ -781,6 +781,57 @@ export function formatEvalLabel(cpWhite: number, mateWhite: number | null): stri
   return pawns > 0 ? `+${pawns.toFixed(1)}` : pawns.toFixed(1);
 }
 
+export function soundForSan(san: string): SoundKind {
+  if (san.includes('#')) return 'gameover';
+  if (san.includes('+')) return 'check';
+  if (san.includes('=')) return 'promote';
+  if (san.startsWith('O-O')) return 'castle';
+  if (san.includes('x')) return 'capture';
+  return 'move';
+}
+
+export function getLegalMoveSquareStyles(
+  fen: string,
+  selectedSquare: string | null
+): Record<string, Record<string, string | number>> {
+  const styles: Record<string, Record<string, string | number>> = {};
+  if (!selectedSquare) return styles;
+  try {
+    const board = new Chess(fen);
+    styles[selectedSquare] = { backgroundColor: 'rgba(16, 185, 129, 0.45)' };
+    const legal = board.moves({ square: selectedSquare as Square, verbose: true });
+    for (const mv of legal) {
+      if (mv.flags.includes('e')) {
+        const capturedPawnSq = `${mv.to[0]}${selectedSquare[1]}`;
+        styles[mv.to] = {
+          ...styles[mv.to],
+          backgroundImage:
+            'radial-gradient(circle, transparent 55%, rgba(245, 158, 11, 0.85) 58%, rgba(245, 158, 11, 0.85) 75%, transparent 78%)',
+        };
+        styles[capturedPawnSq] = {
+          ...styles[capturedPawnSq],
+          backgroundColor: 'rgba(245, 158, 11, 0.38)',
+        };
+      } else if (mv.captured) {
+        styles[mv.to] = {
+          ...styles[mv.to],
+          backgroundImage:
+            'radial-gradient(circle, transparent 58%, rgba(16, 185, 129, 0.65) 60%, rgba(16, 185, 129, 0.65) 74%, transparent 76%)',
+        };
+      } else {
+        styles[mv.to] = {
+          ...styles[mv.to],
+          backgroundImage:
+            'radial-gradient(circle, rgba(20, 20, 20, 0.28) 22%, transparent 24%)',
+        };
+      }
+    }
+  } catch {
+    // ignore invalid fen
+  }
+  return styles;
+}
+
 export const REVIEW_ICON_COLORS: Record<
   ReviewTag,
   { bg: string; ring: string; squareTint: string; headline: string }

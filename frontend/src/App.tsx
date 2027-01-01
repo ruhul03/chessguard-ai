@@ -1,11 +1,26 @@
-import { useCallback, useState } from 'react';
-import { Award, BarChart3, Cpu, ShieldCheck } from 'lucide-react';
-import { CheatingDetectorTab } from './components/CheatingDetectorTab';
-import { GameReviewTab } from './components/GameReviewTab';
+import { lazy, Suspense, useCallback, useState } from 'react';
+import { Award, BarChart3, Cpu, ShieldCheck, Sparkles } from 'lucide-react';
 import { LiveBoardTab } from './components/LiveBoardTab';
-import { ModelComparisonTab } from './components/ModelComparisonTab';
+import type { AnalyzePGNResponse, GameReviewResponse } from './types';
+
+const GameReviewTab = lazy(() =>
+  import('./components/GameReviewTab').then((m) => ({ default: m.GameReviewTab }))
+);
+const CheatingDetectorTab = lazy(() =>
+  import('./components/CheatingDetectorTab').then((m) => ({ default: m.CheatingDetectorTab }))
+);
+const ModelComparisonTab = lazy(() =>
+  import('./components/ModelComparisonTab').then((m) => ({ default: m.ModelComparisonTab }))
+);
 
 type TabKey = 'live' | 'review' | 'detector' | 'benchmarks';
+
+const TabLoadingFallback = () => (
+  <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-8 flex items-center justify-center gap-2 text-xs text-stone-400">
+    <Sparkles className="w-4 h-4 animate-spin text-emerald-400" />
+    <span>Loading workspace module...</span>
+  </div>
+);
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('live');
@@ -15,10 +30,15 @@ export function App() {
     detector: false,
     benchmarks: false,
   });
-  const [sharedPgn, setSharedPgn] = useState<string | null>(null);
-  const [sharedReviewPgn, setSharedReviewPgn] = useState<{
+  const [sharedDetectorData, setSharedDetectorData] = useState<{
+    pgn: string;
+    preEvaluated?: GameReviewResponse;
+    nonce: number;
+  } | null>(null);
+  const [sharedReviewData, setSharedReviewData] = useState<{
     pgn: string;
     autoRun?: boolean;
+    preEvaluated?: GameReviewResponse;
     nonce: number;
   } | null>(null);
   const [sharedFen, setSharedFen] = useState<{ fen: string; nonce: number } | null>(null);
@@ -32,16 +52,24 @@ export function App() {
   }, []);
 
   const handleSendToDetector = useCallback(
-    (pgn: string) => {
-      setSharedPgn(pgn);
+    (pgn: string, preEvaluated?: GameReviewResponse) => {
+      setSharedDetectorData({ pgn, preEvaluated, nonce: Date.now() });
       switchTab('detector');
     },
     [switchTab]
   );
 
   const handleSendToReview = useCallback(
-    (pgn: string, autoRun = true) => {
-      setSharedReviewPgn({ pgn, autoRun, nonce: Date.now() });
+    (pgn: string, autoRun = true, preEvaluatedAnalyze?: AnalyzePGNResponse) => {
+      const preEvaluated: GameReviewResponse | undefined = preEvaluatedAnalyze?.game_review
+        ? {
+            headers: preEvaluatedAnalyze.headers,
+            total_plies: preEvaluatedAnalyze.total_plies,
+            plies: preEvaluatedAnalyze.plies,
+            game_review: preEvaluatedAnalyze.game_review,
+          }
+        : undefined;
+      setSharedReviewData({ pgn, autoRun, preEvaluated, nonce: Date.now() });
       switchTab('review');
     },
     [switchTab]
@@ -74,7 +102,10 @@ export function App() {
             </div>
           </div>
 
-          <nav className="flex flex-wrap items-center gap-1.5 bg-[#141310] p-1 rounded-xl border border-stone-800">
+          <nav
+            aria-label="Primary sections"
+            className="flex flex-wrap items-center gap-1.5 bg-[#141310] p-1 rounded-xl border border-stone-800"
+          >
             <button
               onClick={() => switchTab('live')}
               className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
@@ -119,36 +150,42 @@ export function App() {
         </div>
       </header>
 
-      {/* Main Content (preserves live WS, analysis, and review state across tab switches) */}
+      {/* Main Content (lazy-loaded tabs, preserved across switches) */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
         <div className={activeTab === 'live' ? '' : 'hidden'}>
           <LiveBoardTab
-            onSendToDetector={handleSendToDetector}
+            onSendToDetector={(pgn) => handleSendToDetector(pgn)}
             onSendToReview={(pgn) => handleSendToReview(pgn, true)}
             externalFen={sharedFen}
           />
         </div>
         {visitedTabs.review && (
           <div className={activeTab === 'review' ? '' : 'hidden'}>
-            <GameReviewTab
-              externalPgn={sharedReviewPgn}
-              onSendToDetector={handleSendToDetector}
-              onOpenInLiveBoard={handleOpenInLiveBoard}
-            />
+            <Suspense fallback={<TabLoadingFallback />}>
+              <GameReviewTab
+                externalPgn={sharedReviewData}
+                onSendToDetector={handleSendToDetector}
+                onOpenInLiveBoard={handleOpenInLiveBoard}
+              />
+            </Suspense>
           </div>
         )}
         {visitedTabs.detector && (
           <div className={activeTab === 'detector' ? '' : 'hidden'}>
-            <CheatingDetectorTab
-              externalPgn={sharedPgn}
-              onOpenInLiveBoard={handleOpenInLiveBoard}
-              onOpenInReview={(pgn) => handleSendToReview(pgn, true)}
-            />
+            <Suspense fallback={<TabLoadingFallback />}>
+              <CheatingDetectorTab
+                externalData={sharedDetectorData}
+                onOpenInLiveBoard={handleOpenInLiveBoard}
+                onOpenInReview={(pgn, preEval) => handleSendToReview(pgn, true, preEval)}
+              />
+            </Suspense>
           </div>
         )}
         {visitedTabs.benchmarks && (
           <div className={activeTab === 'benchmarks' ? '' : 'hidden'}>
-            <ModelComparisonTab />
+            <Suspense fallback={<TabLoadingFallback />}>
+              <ModelComparisonTab />
+            </Suspense>
           </div>
         )}
       </main>

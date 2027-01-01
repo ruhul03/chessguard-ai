@@ -32,6 +32,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { EvalBar } from './EvalBar';
+import { PlayerBar } from './PlayerBar';
 import type { LiveEvalPayload } from '../types';
 import {
   BOARD_THEMES,
@@ -42,6 +43,7 @@ import {
   findCheckedKingSquare,
   findHangingSquares,
   formatEvalLabel,
+  getLegalMoveSquareStyles,
   playChessSound,
   preloadChessSounds,
   QUALITY_BADGE_STYLES,
@@ -918,36 +920,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
       styles[premove.to] = { backgroundColor: 'rgba(56, 189, 248, 0.55)' };
     }
     if (selectedSquare && !isGameEnded) {
-      styles[selectedSquare] = { backgroundColor: 'rgba(16, 185, 129, 0.45)' };
-      const board = new Chess(currentFen);
-      const legal = board.moves({ square: selectedSquare as Square, verbose: true });
-      for (const mv of legal) {
-        if (mv.flags.includes('e')) {
-          // Highlight en passant target square and the captured enemy pawn square
-          const capturedPawnSq = `${mv.to[0]}${selectedSquare[1]}`;
-          styles[mv.to] = {
-            ...styles[mv.to],
-            backgroundImage:
-              'radial-gradient(circle, transparent 55%, rgba(245, 158, 11, 0.85) 58%, rgba(245, 158, 11, 0.85) 75%, transparent 78%)',
-          };
-          styles[capturedPawnSq] = {
-            ...styles[capturedPawnSq],
-            backgroundColor: 'rgba(245, 158, 11, 0.38)',
-          };
-        } else if (mv.captured) {
-          styles[mv.to] = {
-            ...styles[mv.to],
-            backgroundImage:
-              'radial-gradient(circle, transparent 58%, rgba(16, 185, 129, 0.65) 60%, rgba(16, 185, 129, 0.65) 74%, transparent 76%)',
-          };
-        } else {
-          styles[mv.to] = {
-            ...styles[mv.to],
-            backgroundImage:
-              'radial-gradient(circle, rgba(20, 20, 20, 0.28) 22%, transparent 24%)',
-          };
-        }
-      }
+      Object.assign(styles, getLegalMoveSquareStyles(currentFen, selectedSquare));
     }
     return styles;
   }, [currentFen, displayedEntry, isGameEnded, premove, selectedSquare, showHanging]);
@@ -1023,44 +996,23 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
     const captured = side === 'white' ? material.whiteCaptured : material.blackCaptured;
     const lead =
       side === 'white'
-        ? material.whiteAdvantage > 0
-          ? material.whiteAdvantage
-          : 0
-        : material.whiteAdvantage < 0
-          ? -material.whiteAdvantage
-          : 0;
+        ? Math.max(0, material.whiteAdvantage)
+        : Math.max(0, -material.whiteAdvantage);
     const sideTurnKey = side === 'white' ? 'w' : 'b';
     const isTurnActive = !isGameEnded && game.turn() === sideTurnKey && history.length > 0;
     const clockMs = clocksMs[sideTurnKey];
 
     return (
-      <div className="w-full max-w-[490px] flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#211f1c] border border-stone-800 text-xs">
-        <div className="flex items-center gap-2">
-          <span
-            className={`w-3 h-3 rounded-sm border ${
-              side === 'white' ? 'bg-stone-100 border-stone-300' : 'bg-stone-950 border-stone-600'
-            }`}
-          />
-          <span className="font-semibold text-stone-100">{label}</span>
-          <span className="tracking-tight text-sm leading-none text-stone-300">
-            {captured.join('')}
-          </span>
-          {lead > 0 && <span className="text-[11px] font-bold text-stone-400">+{lead}</span>}
-        </div>
-        {timeControl !== 'untimed' && (
-          <div
-            className={`font-mono font-bold px-2 py-0.5 rounded border text-xs ${
-              clockMs <= 10_000 && history.length > 0
-                ? 'bg-red-500/20 border-red-500/50 text-red-300'
-                : isTurnActive
-                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-200'
-                  : 'bg-[#161512] border-stone-700 text-stone-300'
-            }`}
-          >
-            {formatClock(clockMs)}
-          </div>
-        )}
-      </div>
+      <PlayerBar
+        side={side}
+        name={label}
+        captured={captured}
+        advantage={lead}
+        clockLabel={timeControl !== 'untimed' ? formatClock(clockMs) : undefined}
+        clockActive={isTurnActive}
+        clockLow={clockMs <= 10_000 && history.length > 0}
+        maxWidthClass="max-w-[490px]"
+      />
     );
   };
 
@@ -1191,6 +1143,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
             onClick={() => setViewIndex(-2)}
             className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-stone-200 cursor-pointer"
             title="Start position (Home)"
+            aria-label="Start position"
           >
             <ChevronFirst className="w-4 h-4" />
           </button>
@@ -1204,6 +1157,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
             }
             className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-stone-200 cursor-pointer"
             title="Previous move (Left Arrow)"
+            aria-label="Previous move"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
@@ -1217,6 +1171,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
             }
             className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-stone-200 cursor-pointer"
             title="Next move (Right Arrow)"
+            aria-label="Next move"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
@@ -1224,6 +1179,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
             onClick={() => setViewIndex(-1)}
             className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-stone-200 cursor-pointer"
             title="Latest move (End)"
+            aria-label="Latest move"
           >
             <ChevronLast className="w-4 h-4" />
           </button>
@@ -1286,6 +1242,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
             onClick={() => setMuted((m) => !m)}
             className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-stone-200 cursor-pointer"
             title={muted ? 'Unmute sounds' : 'Mute sounds'}
+            aria-label={muted ? 'Unmute sounds' : 'Mute sounds'}
           >
             {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
           </button>

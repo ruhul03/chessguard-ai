@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import math
 import re
+import threading
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any, Callable
@@ -170,8 +171,12 @@ class StockfishAnalyzer:
         time_limit: float = 0.2,
         depth: int | None = None,
         multipv: int = 3,
-    ) -> dict[str, Any]:
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any] | None:
         """Evaluate a FEN and return top-N lines plus White-perspective WDL & eval."""
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+
         self.open()
         assert self._engine is not None
 
@@ -200,9 +205,20 @@ class StockfishAnalyzer:
         limit = chess.engine.Limit(time=time_limit, depth=depth)
         legal_count = board.legal_moves.count()
         effective_multipv = max(1, min(multipv, legal_count))
-        infos = self._engine.analyse(board, limit, multipv=effective_multipv)
-        if isinstance(infos, dict):
-            infos = [infos]
+
+        if cancel_event is None:
+            infos = self._engine.analyse(board, limit, multipv=effective_multipv)
+            if isinstance(infos, dict):
+                infos = [infos]
+        else:
+            with self._engine.analysis(board, limit, multipv=effective_multipv) as analysis:
+                for _ in analysis:
+                    if cancel_event.is_set():
+                        analysis.stop()
+                        return None
+                infos = list(analysis.multipv)
+            if cancel_event.is_set():
+                return None
 
         lines: list[EngineLine] = []
         for idx, info in enumerate(infos, start=1):

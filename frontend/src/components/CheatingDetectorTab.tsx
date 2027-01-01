@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import { Chessboard } from 'react-chessboard';
 import type { Arrow } from 'react-chessboard';
@@ -35,9 +35,11 @@ import {
   YAxis,
 } from 'recharts';
 import { EvalBar } from './EvalBar';
+import { PlayerBar } from './PlayerBar';
 import type {
   AnalyzePGNResponse,
   BatchAuditResponse,
+  GameReviewResponse,
   PlayerReport,
   PlyAnalysis,
 } from '../types';
@@ -46,6 +48,7 @@ import {
   findCheckedKingSquare,
   playChessSound,
   QUALITY_BADGE_STYLES,
+  soundForSan,
 } from '../utils/chessHelpers';
 
 const PlayerVerdictCard: React.FC<{
@@ -275,17 +278,22 @@ interface CachedAnalysisEntry {
 }
 
 export const CheatingDetectorTab: React.FC<{
-  externalPgn?: string | null;
+  externalData?: { pgn: string; preEvaluated?: GameReviewResponse; nonce: number } | null;
   onOpenInLiveBoard?: (fen: string) => void;
-  onOpenInReview?: (pgn: string) => void;
-}> = ({ externalPgn, onOpenInLiveBoard, onOpenInReview }) => {
+  onOpenInReview?: (pgn: string, preEvaluated?: AnalyzePGNResponse) => void;
+}> = ({ externalData, onOpenInLiveBoard, onOpenInReview }) => {
   const [auditMode, setAuditMode] = useState<'single' | 'batch'>('single');
   const [pgnText, setPgnText] = useState<string>('');
   const [targetPlayer, setTargetPlayer] = useState<string>('');
   const [lichessUrl, setLichessUrl] = useState<string>('');
   const [fetchingLichess, setFetchingLichess] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
-  const [progress, setProgress] = useState<{ ply: number; total: number; san: string } | null>(null);
+  const [progress, setProgress] = useState<{
+    ply: number;
+    total: number;
+    san: string;
+    label?: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AnalyzePGNResponse | null>(null);
   const [recentAnalyses, setRecentAnalyses] = useState<CachedAnalysisEntry[]>(() => {
@@ -299,16 +307,9 @@ export const CheatingDetectorTab: React.FC<{
   const [batchResult, setBatchResult] = useState<BatchAuditResponse | null>(null);
   const [selectedPlyIdx, setSelectedPlyIdx] = useState<number>(0);
   const [orientation, setOrientation] = useState<'white' | 'black'>('white');
-  const [chartMode, setChartMode] = useState<'win' | 'cpl'>('win');
+  const [chartMode, setChartMode] = useState<'win' | 'cpl' | 'time'>('win');
   const [muted, setMuted] = useState<boolean>(false);
-
-  useEffect(() => {
-    if (!externalPgn || !externalPgn.trim()) return;
-    const timer = window.setTimeout(() => {
-      setPgnText(externalPgn);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [externalPgn]);
+  const handledExternalNonceRef = useRef<number | null>(null);
 
   const loadSample = async (
     kind: 'human_game' | 'cheating_game' | 'selective_cheating_game'
@@ -357,7 +358,7 @@ export const CheatingDetectorTab: React.FC<{
     reader.readAsText(file);
   };
 
-  const saveAnalysisResult = (data: AnalyzePGNResponse, sourcePgn: string) => {
+  const saveAnalysisResult = useCallback((data: AnalyzePGNResponse, sourcePgn: string) => {
     setResult(data);
     setSelectedPlyIdx(0);
     const label = `${data.headers.White || 'White'} vs ${data.headers.Black || 'Black'}`;
@@ -376,7 +377,50 @@ export const CheatingDetectorTab: React.FC<{
       }
       return updated;
     });
-  };
+  }, []);
+
+  const scorePreEvaluatedPlies = useCallback(
+    async (pre: GameReviewResponse, sourcePgn: string) => {
+      setLoading(true);
+      setError(null);
+      setBatchResult(null);
+      try {
+        const resp = await fetch('/api/score-plies', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            headers: pre.headers,
+            total_plies: pre.total_plies,
+            plies: pre.plies,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || 'Scoring failed');
+        saveAnalysisResult(data, sourcePgn);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to score pre-evaluated plies');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [saveAnalysisResult]
+  );
+
+  useEffect(() => {
+    if (!externalData?.pgn || !externalData.pgn.trim()) return;
+    if (handledExternalNonceRef.current === externalData.nonce) return;
+    handledExternalNonceRef.current = externalData.nonce;
+    const incoming = externalData.pgn;
+    const pre = externalData.preEvaluated;
+    const timer = window.setTimeout(() => {
+      setAuditMode('single');
+      setPgnText(incoming);
+      if (pre && pre.plies.length > 0) {
+        void scorePreEvaluatedPlies(pre, incoming);
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [externalData, scorePreEvaluatedPlies]);
 
   const analyzeViaRestFallback = async () => {
     const resp = await fetch('/api/analyze-pgn', {
@@ -389,32 +433,102 @@ export const CheatingDetectorTab: React.FC<{
     saveAnalysisResult(data, pgnText);
   };
 
+  const runBatchAuditViaRest = async () => {
+    const resp = await fetch('/api/analyze-batch-pgn', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pgn_batch: pgnText,
+        target_player: targetPlayer.trim() || null,
+        time_per_ply: 0.03,
+        max_games: 8,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || 'Batch audit failed');
+    setBatchResult(data);
+  };
+
   const runBatchAudit = async () => {
     if (!pgnText.trim()) {
       setError('Please paste or upload a multi-game .pgn file first.');
       return;
     }
     setLoading(true);
+    setProgress(null);
     setError(null);
     setBatchResult(null);
     try {
-      const resp = await fetch('/api/analyze-batch-pgn', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          pgn_batch: pgnText,
-          target_player: targetPlayer.trim() || null,
-          time_per_ply: 0.03,
-          max_games: 8,
-        }),
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${proto}//${window.location.host}/ws/analyze-batch-pgn`;
+
+      await new Promise<void>((resolve, reject) => {
+        const ws = new WebSocket(wsUrl);
+        let settled = false;
+
+        ws.onopen = () => {
+          ws.send(
+            JSON.stringify({
+              pgn_batch: pgnText,
+              target_player: targetPlayer.trim() || null,
+              time_per_ply: 0.03,
+              max_games: 8,
+            })
+          );
+        };
+
+        ws.onmessage = (evt) => {
+          try {
+            const msg = JSON.parse(evt.data);
+            if (msg.type === 'progress') {
+              setProgress({
+                ply: msg.game_idx,
+                total: msg.total_games,
+                san: msg.matchup,
+                label: `Auditing game ${msg.game_idx} / ${msg.total_games}: ${msg.matchup}...`,
+              });
+            } else if (msg.type === 'complete') {
+              settled = true;
+              setBatchResult(msg.result);
+              ws.close();
+              resolve();
+            } else if (msg.type === 'error') {
+              settled = true;
+              ws.close();
+              reject(new Error(msg.detail || 'Batch audit failed'));
+            }
+          } catch {
+            // ignore parse errors
+          }
+        };
+
+        ws.onerror = () => {
+          if (!settled) {
+            settled = true;
+            reject(new Error('WS_FALLBACK'));
+          }
+        };
+
+        ws.onclose = () => {
+          if (!settled) {
+            settled = true;
+            reject(new Error('WS_FALLBACK'));
+          }
+        };
       });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.detail || 'Batch audit failed');
-      setBatchResult(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Batch audit failed');
+      if (err instanceof Error && err.message === 'WS_FALLBACK') {
+        try {
+          await runBatchAuditViaRest();
+        } catch (restErr) {
+          setError(restErr instanceof Error ? restErr.message : 'Batch audit failed');
+        }
+      } else {
+        setError(err instanceof Error ? err.message : 'Batch audit failed');
+      }
     } finally {
       setLoading(false);
+      setProgress(null);
     }
   };
 
@@ -508,19 +622,7 @@ export const CheatingDetectorTab: React.FC<{
         setSelectedPlyIdx((i) => {
           const next = Math.min(result.plies.length - 1, i + 1);
           if (next !== i) {
-            const p = result.plies[next];
-            const kind = p.san.includes('#')
-              ? 'gameover'
-              : p.san.includes('+')
-                ? 'check'
-                : p.san.includes('=')
-                  ? 'promote'
-                  : p.san.startsWith('O-O')
-                    ? 'castle'
-                    : p.san.includes('x')
-                      ? 'capture'
-                      : 'move';
-            playChessSound(kind, muted);
+            playChessSound(soundForSan(result.plies[next].san), muted);
           }
           return next;
         });
@@ -575,9 +677,15 @@ export const CheatingDetectorTab: React.FC<{
       label: `${p.move_number}${p.color === 'white' ? '.' : '...'} ${p.san}`,
       whiteWinPct: Math.round(p.wdl_after_white[0] + 0.5 * p.wdl_after_white[1]),
       cpl: p.cpl,
+      moveTimeSec: p.move_time_seconds ?? 0,
       quality: p.quality,
     }));
   }, [result]);
+
+  const hasClockTimes = useMemo(
+    () => Boolean(result?.plies.some((p) => p.move_time_seconds !== null && p.move_time_seconds !== undefined)),
+    [result]
+  );
 
   const movePairs = useMemo(() => {
     if (!result) return [];
@@ -613,39 +721,20 @@ export const CheatingDetectorTab: React.FC<{
     URL.revokeObjectURL(url);
   };
 
-  const renderReplayPlayerBar = (side: 'white' | 'black') => {
-    const name =
-      side === 'white' ? result?.headers.White || 'White' : result?.headers.Black || 'Black';
-    const elo =
-      side === 'white' ? result?.headers.WhiteElo : result?.headers.BlackElo;
-    const captured = side === 'white' ? material.whiteCaptured : material.blackCaptured;
-    const lead =
-      side === 'white'
-        ? material.whiteAdvantage > 0
-          ? material.whiteAdvantage
-          : 0
-        : material.whiteAdvantage < 0
-          ? -material.whiteAdvantage
-          : 0;
-
-    return (
-      <div className="w-full max-w-[440px] flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#211f1c] border border-stone-800 text-xs">
-        <div className="flex items-center gap-2 truncate">
-          <span
-            className={`w-3 h-3 rounded-sm border shrink-0 ${
-              side === 'white' ? 'bg-stone-100 border-stone-300' : 'bg-stone-950 border-stone-600'
-            }`}
-          />
-          <span className="font-semibold text-stone-100 truncate">{name}</span>
-          {elo && <span className="text-stone-400">({elo})</span>}
-        </div>
-        <div className="flex items-center gap-1.5 text-sm leading-none text-stone-300 shrink-0">
-          <span>{captured.join('')}</span>
-          {lead > 0 && <span className="text-[11px] font-bold text-stone-400">+{lead}</span>}
-        </div>
-      </div>
-    );
-  };
+  const renderReplayPlayerBar = (side: 'white' | 'black') => (
+    <PlayerBar
+      side={side}
+      name={side === 'white' ? result?.headers.White || 'White' : result?.headers.Black || 'Black'}
+      elo={side === 'white' ? result?.headers.WhiteElo : result?.headers.BlackElo}
+      captured={side === 'white' ? material.whiteCaptured : material.blackCaptured}
+      advantage={
+        side === 'white'
+          ? Math.max(0, material.whiteAdvantage)
+          : Math.max(0, -material.whiteAdvantage)
+      }
+      maxWidthClass="max-w-[440px]"
+    />
+  );
 
   const topSide = orientation === 'white' ? 'black' : 'white';
   const bottomSide = orientation === 'white' ? 'white' : 'black';
@@ -760,8 +849,8 @@ export const CheatingDetectorTab: React.FC<{
             <div className="flex justify-between text-[11px] text-stone-300">
               <span>
                 {progress
-                  ? `Evaluating ply ${progress.ply} / ${progress.total} (${progress.san})...`
-                  : 'Starting Stockfish PGN analysis...'}
+                  ? progress.label ?? `Evaluating ply ${progress.ply} / ${progress.total} (${progress.san})...`
+                  : 'Starting Stockfish analysis...'}
               </span>
               <span>
                 {progress && progress.total > 0
@@ -938,7 +1027,7 @@ export const CheatingDetectorTab: React.FC<{
             <div className="flex flex-wrap items-center gap-2">
               {onOpenInReview && pgnText.trim() && (
                 <button
-                  onClick={() => onOpenInReview(pgnText)}
+                  onClick={() => onOpenInReview(pgnText, result ?? undefined)}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 font-medium cursor-pointer"
                 >
                   <Award className="w-3.5 h-3.5" /> Open in Game Review
@@ -1004,12 +1093,14 @@ export const CheatingDetectorTab: React.FC<{
                 <button
                   onClick={() => setSelectedPlyIdx(0)}
                   className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 cursor-pointer"
+                  aria-label="First move"
                 >
                   <ChevronFirst className="w-4 h-4" />
                 </button>
                 <button
                   onClick={() => setSelectedPlyIdx((i) => Math.max(0, i - 1))}
                   className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 cursor-pointer"
+                  aria-label="Previous move"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -1021,24 +1112,28 @@ export const CheatingDetectorTab: React.FC<{
                     setSelectedPlyIdx((i) => Math.min(result.plies.length - 1, i + 1))
                   }
                   className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 cursor-pointer"
+                  aria-label="Next move"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
                 <button
                   onClick={() => setSelectedPlyIdx(Math.max(0, result.plies.length - 1))}
                   className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 cursor-pointer"
+                  aria-label="Last move"
                 >
                   <ChevronLast className="w-4 h-4" />
                 </button>
                 <button
                   onClick={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))}
                   className="flex items-center gap-1 px-2.5 py-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-xs cursor-pointer"
+                  aria-label="Flip board"
                 >
                   <FlipVertical className="w-3.5 h-3.5" /> Flip
                 </button>
                 <button
                   onClick={() => setMuted((m) => !m)}
                   className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 cursor-pointer"
+                  aria-label={muted ? 'Unmute sounds' : 'Mute sounds'}
                 >
                   {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
                 </button>
@@ -1086,6 +1181,15 @@ export const CheatingDetectorTab: React.FC<{
                           {currentPly.eval_gap_top1_top2} cp
                         </strong>
                       </span>
+                      {currentPly.move_time_seconds !== null &&
+                        currentPly.move_time_seconds !== undefined && (
+                          <span>
+                            Time:{' '}
+                            <strong className="text-sky-300">
+                              {currentPly.move_time_seconds.toFixed(1)}s
+                            </strong>
+                          </span>
+                        )}
                     </div>
                     {onOpenInLiveBoard && (
                       <button
@@ -1105,7 +1209,9 @@ export const CheatingDetectorTab: React.FC<{
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
                     {chartMode === 'win'
                       ? 'White Win Probability Timeline (Click to Jump)'
-                      : 'Per-Move Centipawn Loss (CPL) Timeline'}
+                      : chartMode === 'time'
+                        ? 'Per-Move Thinking Time (Seconds)'
+                        : 'Per-Move Centipawn Loss (CPL) Timeline'}
                   </h3>
                   <div className="flex gap-1 bg-[#161512] p-0.5 rounded-lg border border-stone-800 text-[11px]">
                     <button
@@ -1128,6 +1234,18 @@ export const CheatingDetectorTab: React.FC<{
                     >
                       CPL Spikes
                     </button>
+                    {hasClockTimes && (
+                      <button
+                        onClick={() => setChartMode('time')}
+                        className={`px-2 py-0.5 rounded cursor-pointer ${
+                          chartMode === 'time'
+                            ? 'bg-sky-600 text-white font-semibold'
+                            : 'text-stone-400'
+                        }`}
+                      >
+                        Time (s)
+                      </button>
+                    )}
                   </div>
                 </div>
                 <div className="h-44 w-full">
@@ -1179,7 +1297,12 @@ export const CheatingDetectorTab: React.FC<{
                             fontSize: '12px',
                           }}
                         />
-                        <Bar dataKey="cpl" name="Centipawn Loss" fill="#f59e0b" radius={[2, 2, 0, 0]} />
+                        <Bar
+                          dataKey={chartMode === 'time' ? 'moveTimeSec' : 'cpl'}
+                          name={chartMode === 'time' ? 'Move Time (s)' : 'Centipawn Loss'}
+                          fill={chartMode === 'time' ? '#38bdf8' : '#f59e0b'}
+                          radius={[2, 2, 0, 0]}
+                        />
                       </BarChart>
                     )}
                   </ResponsiveContainer>

@@ -39,6 +39,7 @@ import {
   YAxis,
 } from 'recharts';
 import { EvalBar } from './EvalBar';
+import { PlayerBar } from './PlayerBar';
 import { ReviewTagIcon } from './ReviewTagIcon';
 import type {
   GameReviewResponse,
@@ -51,11 +52,13 @@ import {
   computeMaterialAndCaptures,
   findCheckedKingSquare,
   formatEvalLabel,
+  getLegalMoveSquareStyles,
   playChessSound,
   preloadChessSounds,
   REVIEW_ICON_COLORS,
+  soundForSan,
 } from '../utils/chessHelpers';
-import type { BoardThemeKey, SoundKind } from '../utils/chessHelpers';
+import type { BoardThemeKey } from '../utils/chessHelpers';
 
 const CLASSIC_PGNS: Record<'opera' | 'kasparov', { label: string; pgn: string }> = {
   opera: {
@@ -116,15 +119,6 @@ const SPEED_OPTIONS = [
   { label: 'Balanced (60ms/ply)', value: 0.06 },
   { label: 'Deep (110ms/ply)', value: 0.11 },
 ];
-
-function soundForSan(san: string): SoundKind {
-  if (san.includes('#')) return 'gameover';
-  if (san.includes('+')) return 'check';
-  if (san.includes('=')) return 'promote';
-  if (san.startsWith('O-O')) return 'castle';
-  if (san.includes('x')) return 'capture';
-  return 'move';
-}
 
 const ChessComComparisonCard: React.FC<{
   whiteName: string;
@@ -252,8 +246,13 @@ const ChessComComparisonCard: React.FC<{
 };
 
 interface GameReviewTabProps {
-  externalPgn?: { pgn: string; autoRun?: boolean; nonce: number } | null;
-  onSendToDetector?: (pgn: string) => void;
+  externalPgn?: {
+    pgn: string;
+    autoRun?: boolean;
+    preEvaluated?: GameReviewResponse;
+    nonce: number;
+  } | null;
+  onSendToDetector?: (pgn: string, preEvaluated?: GameReviewResponse) => void;
   onOpenInLiveBoard?: (fen: string) => void;
 }
 
@@ -289,6 +288,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
     message: string;
   } | null>(null);
   const [retryBoardFen, setRetryBoardFen] = useState<string | null>(null);
+  const [retrySelectedSq, setRetrySelectedSq] = useState<string | null>(null);
   const handledExternalNonceRef = useRef<number | null>(null);
 
   const runReview = useCallback(
@@ -386,10 +386,21 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
     if (handledExternalNonceRef.current === externalPgn.nonce) return;
     handledExternalNonceRef.current = externalPgn.nonce;
     const incoming = externalPgn.pgn;
+    const preEvaluated = externalPgn.preEvaluated;
     const shouldAutoRun = Boolean(externalPgn.autoRun);
     const timer = window.setTimeout(() => {
       setPgnText(incoming);
-      if (shouldAutoRun) {
+      if (preEvaluated) {
+        setReviewData(preEvaluated);
+        setReviewedSourcePgn(incoming);
+        setSelectedPlyIdx(0);
+        setError(null);
+        setAutoPlay(false);
+        setRetryMode(false);
+        setRetrySelectedSq(null);
+        setShowBestPreview(false);
+        setTagFilter(null);
+      } else if (shouldAutoRun) {
         void runReview(incoming);
       }
     }, 0);
@@ -451,6 +462,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
       setRetryMode(false);
       setRetryStatus(null);
       setRetryBoardFen(null);
+      setRetrySelectedSq(null);
       if (playAudio) {
         playChessSound(soundForSan(reviewData.plies[clamped].san), muted);
       }
@@ -574,6 +586,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
     setAutoPlay(false);
     setShowBestPreview(false);
     setRetryMode(true);
+    setRetrySelectedSq(null);
     setRetryBoardFen(currentPly.fen_before);
     setRetryStatus({
       kind: 'prompt',
@@ -596,6 +609,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
     }
     if (!moved) return false;
 
+    setRetrySelectedSq(null);
     const uci = `${moved.from}${moved.to}${moved.promotion ?? ''}`;
     const isBest =
       uci === currentPly.best_move_uci || moved.san === currentPly.best_move_san;
@@ -618,6 +632,20 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
     return true;
   };
 
+  const handleRetrySquareClick = ({ square }: { square: string }) => {
+    if (!retryMode || !currentPly) return;
+    if (retrySelectedSq && retrySelectedSq !== square) {
+      if (handleRetryDrop(retrySelectedSq, square)) return;
+    }
+    const board = new Chess(displayedFen);
+    const piece = board.get(square as Square);
+    if (piece && piece.color === board.turn()) {
+      setRetrySelectedSq((prev) => (prev === square ? null : square));
+    } else {
+      setRetrySelectedSq(null);
+    }
+  };
+
   const arrows: Arrow[] = useMemo(() => {
     if (!currentPly || retryMode || showBestPreview) return [];
     if (!currentPly.best_move_uci || currentPly.best_move_uci.length < 4) return [];
@@ -631,7 +659,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
   }, [currentPly, retryMode, showBestPreview]);
 
   const squareStyles = useMemo(() => {
-    const styles: Record<string, React.CSSProperties> = {};
+    let styles: Record<string, React.CSSProperties> = {};
     if (pvLastMove) {
       styles[pvLastMove.from] = { backgroundColor: 'rgba(255, 255, 0, 0.22)' };
       styles[pvLastMove.to] = {
@@ -640,6 +668,9 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
             ? REVIEW_ICON_COLORS[currentReviewMeta.tag].squareTint
             : 'rgba(255, 255, 0, 0.36)',
       };
+    }
+    if (retryMode && retrySelectedSq) {
+      styles = { ...styles, ...getLegalMoveSquareStyles(displayedFen, retrySelectedSq) };
     }
     const checkedKingSq = findCheckedKingSquare(displayedFen);
     if (checkedKingSq) {
@@ -650,7 +681,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
       };
     }
     return styles;
-  }, [currentReviewMeta, displayedFen, pvLastMove, retryMode, showBestPreview]);
+  }, [currentReviewMeta, displayedFen, pvLastMove, retryMode, retrySelectedSq, showBestPreview]);
 
   const material = useMemo(() => computeMaterialAndCaptures(displayedFen), [displayedFen]);
 
@@ -726,39 +757,19 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const renderPlayerBar = (side: 'white' | 'black') => {
-    const name =
-      side === 'white' ? reviewData?.headers.White || 'White' : reviewData?.headers.Black || 'Black';
-    const elo =
-      side === 'white' ? reviewData?.headers.WhiteElo : reviewData?.headers.BlackElo;
-    const captured = side === 'white' ? material.whiteCaptured : material.blackCaptured;
-    const lead =
-      side === 'white'
-        ? material.whiteAdvantage > 0
-          ? material.whiteAdvantage
-          : 0
-        : material.whiteAdvantage < 0
-          ? -material.whiteAdvantage
-          : 0;
-
-    return (
-      <div className="w-full max-w-[460px] flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#211f1c] border border-stone-800 text-xs">
-        <div className="flex items-center gap-2 truncate">
-          <span
-            className={`w-3 h-3 rounded-sm border shrink-0 ${
-              side === 'white' ? 'bg-stone-100 border-stone-300' : 'bg-stone-950 border-stone-600'
-            }`}
-          />
-          <span className="font-semibold text-stone-100 truncate">{name}</span>
-          {elo && <span className="text-stone-400">({elo})</span>}
-        </div>
-        <div className="flex items-center gap-1.5 text-sm leading-none text-stone-300 shrink-0">
-          <span>{captured.join('')}</span>
-          {lead > 0 && <span className="text-[11px] font-bold text-stone-400">+{lead}</span>}
-        </div>
-      </div>
-    );
-  };
+  const renderPlayerBar = (side: 'white' | 'black') => (
+    <PlayerBar
+      side={side}
+      name={side === 'white' ? reviewData?.headers.White || 'White' : reviewData?.headers.Black || 'Black'}
+      elo={side === 'white' ? reviewData?.headers.WhiteElo : reviewData?.headers.BlackElo}
+      captured={side === 'white' ? material.whiteCaptured : material.blackCaptured}
+      advantage={
+        side === 'white'
+          ? Math.max(0, material.whiteAdvantage)
+          : Math.max(0, -material.whiteAdvantage)
+      }
+    />
+  );
 
   const topSide = orientation === 'white' ? 'black' : 'white';
   const bottomSide = orientation === 'white' ? 'white' : 'black';
@@ -922,7 +933,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               {onSendToDetector && (
                 <button
-                  onClick={() => onSendToDetector(reviewedSourcePgn || pgnText)}
+                  onClick={() => onSendToDetector(reviewedSourcePgn || pgnText, reviewData)}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-emerald-300 font-medium cursor-pointer"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" /> Check Cheating
@@ -1016,6 +1027,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                           retryMode && targetSquare
                             ? handleRetryDrop(sourceSquare, targetSquare)
                             : false,
+                        onSquareClick: handleRetrySquareClick,
                       }}
                     />
 
@@ -1045,6 +1057,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                   }}
                   className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 cursor-pointer"
                   title="First Move (Home)"
+                  aria-label="First move"
                 >
                   <ChevronFirst className="w-4 h-4" />
                 </button>
@@ -1055,6 +1068,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                   }}
                   className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 cursor-pointer"
                   title="Previous Move (Left Arrow)"
+                  aria-label="Previous move"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -1066,6 +1080,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                       : 'bg-[#262421] hover:bg-stone-700 border-stone-700 text-stone-200'
                   }`}
                   title="Play / Pause (Space)"
+                  aria-label={autoPlay ? 'Pause replay' : 'Auto-play replay'}
                 >
                   {autoPlay ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                   {autoPlay ? 'Pause' : 'Play'}
@@ -1077,6 +1092,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                   }}
                   className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 cursor-pointer"
                   title="Next Move (Right Arrow)"
+                  aria-label="Next move"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
@@ -1087,16 +1103,19 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                   }}
                   className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 cursor-pointer"
                   title="Last Move (End)"
+                  aria-label="Last move"
                 >
                   <ChevronLast className="w-4 h-4" />
                 </button>
                 <button
                   onClick={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))}
                   className="flex items-center gap-1 px-2.5 py-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 text-xs cursor-pointer"
+                  aria-label="Flip board"
                 >
                   <FlipVertical className="w-3.5 h-3.5" /> Flip
                 </button>
                 <select
+                  aria-label="Board theme"
                   value={boardTheme}
                   onChange={(e) => setBoardTheme(e.target.value as BoardThemeKey)}
                   className="bg-[#262421] border border-stone-700 rounded-lg px-2 py-2 text-xs text-stone-200 cursor-pointer"
@@ -1110,6 +1129,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                 <button
                   onClick={() => setMuted((m) => !m)}
                   className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 cursor-pointer"
+                  aria-label={muted ? 'Unmute sounds' : 'Mute sounds'}
                 >
                   {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
                 </button>

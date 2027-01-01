@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+
 import chess
 from fastapi.testclient import TestClient
 
@@ -22,8 +24,19 @@ OPERA_GAME_PGN = """[Event "Paris"]
 
 
 def test_stockfish_evaluate_fen() -> None:
+    cancel = threading.Event()
+    cancel.set()
     with StockfishAnalyzer(threads=1, hash_mb=32) as sf:
-        res = sf.evaluate_fen(chess.STARTING_FEN, time_limit=0.05, multipv=3)
+        cancelled_res = sf.evaluate_fen(
+            chess.STARTING_FEN, time_limit=0.1, multipv=3, cancel_event=cancel
+        )
+        assert cancelled_res is None
+
+        active_cancel = threading.Event()
+        res = sf.evaluate_fen(
+            chess.STARTING_FEN, time_limit=0.05, multipv=3, cancel_event=active_cancel
+        )
+    assert res is not None
     assert res["turn"] == "white"
     assert len(res["lines"]) == 3
     wdl = res["wdl_white"]
@@ -110,6 +123,18 @@ def test_api_endpoints_and_websocket() -> None:
         assert rev_events[-1]["type"] == "complete"
         assert "game_review" in rev_events[-1]["result"]
 
+    score_res = client.post(
+        "/api/score-plies",
+        json={
+            "headers": review_body["headers"],
+            "total_plies": review_body["total_plies"],
+            "plies": review_body["plies"],
+        },
+    )
+    assert score_res.status_code == 200
+    assert len(score_res.json()["white_report"]["verdict"]["predictions"]) == 7
+    assert "game_review" in score_res.json()
+
     batch_res = client.post(
         "/api/analyze-batch-pgn",
         json={
@@ -122,6 +147,25 @@ def test_api_endpoints_and_websocket() -> None:
     assert batch_res.status_code == 200
     assert batch_res.json()["games_analyzed"] == 2
     assert batch_res.json()["target_player"] == "Morphy, Paul"
+
+    with client.websocket_connect("/ws/analyze-batch-pgn") as ws_batch:
+        ws_batch.send_json(
+            {
+                "pgn_batch": OPERA_GAME_PGN + "\n\n" + OPERA_GAME_PGN,
+                "target_player": "Morphy, Paul",
+                "time_per_ply": 0.02,
+                "max_games": 2,
+            }
+        )
+        b_events = []
+        while True:
+            ev = ws_batch.receive_json()
+            b_events.append(ev)
+            if ev.get("type") in ("complete", "error"):
+                break
+        assert any(e.get("type") == "progress" for e in b_events)
+        assert b_events[-1]["type"] == "complete"
+        assert b_events[-1]["result"]["games_analyzed"] == 2
 
     metrics_res = client.get("/api/model-metrics")
     assert metrics_res.status_code == 200

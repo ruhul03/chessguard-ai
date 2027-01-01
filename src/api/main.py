@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import hashlib
 import io
 import json
 import math
 import random
 import re
 import threading
-from collections import Counter
+from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from typing import Any, Callable
 
 import chess
@@ -58,6 +60,9 @@ _bot_engine_lock = threading.Lock()
 _bot_engine: chess.engine.SimpleEngine | None = None
 _fen_eval_lock = threading.Lock()
 _fen_analyzer: StockfishAnalyzer | None = None
+_pgn_cache_lock = threading.Lock()
+_pgn_analysis_cache: OrderedDict[tuple[str, float, int], dict[str, Any]] = OrderedDict()
+_PGN_CACHE_MAX = 20
 
 
 def _shutdown_engines() -> None:
@@ -78,9 +83,26 @@ def _shutdown_engines() -> None:
 atexit.register(_shutdown_engines)
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    _shutdown_engines()
+    engine_executor.shutdown(wait=False)
+    live_executor.shutdown(wait=False)
+
+
+app.router.lifespan_context = lifespan
+
+
 class AnalyzePGNRequest(BaseModel):
     pgn: str = Field(..., min_length=5)
     time_per_ply: float = Field(default=0.04, ge=0.01, le=0.5)
+
+
+class ScorePliesRequest(BaseModel):
+    headers: dict[str, Any] = Field(default_factory=dict)
+    total_plies: int = Field(default=0, ge=0)
+    plies: list[dict[str, Any]] = Field(..., min_length=1)
 
 
 class EvaluateFENRequest(BaseModel):
@@ -266,20 +288,43 @@ def _compute_side_quality_summary(plies: list[dict[str, Any]], color: str) -> di
     }
 
 
-def _run_pgn_analysis(
+def _get_or_analyze_pgn(
     pgn: str,
     time_per_ply: float,
+    max_plies: int = 180,
     on_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
+    """Return cached Stockfish ply analysis or evaluate via StockfishAnalyzer and cache it."""
+    norm = pgn.strip()
+    cache_key = (hashlib.sha256(norm.encode("utf-8")).hexdigest(), round(time_per_ply, 3), max_plies)
+    with _pgn_cache_lock:
+        cached = _pgn_analysis_cache.get(cache_key)
+        if cached is not None:
+            _pgn_analysis_cache.move_to_end(cache_key)
+            if on_progress is not None and cached["plies"]:
+                last = cached["plies"][-1]
+                on_progress(cached["total_plies"], cached["total_plies"], str(last.get("san", "")))
+            return cached
+
     with StockfishAnalyzer(threads=2, hash_mb=64) as analyzer:
         analysis = analyzer.analyze_pgn(
-            pgn_text=pgn,
+            pgn_text=norm,
             time_per_ply=time_per_ply,
             multipv=3,
-            max_plies=180,
+            max_plies=max_plies,
             on_progress=on_progress,
         )
 
+    with _pgn_cache_lock:
+        _pgn_analysis_cache[cache_key] = analysis
+        _pgn_analysis_cache.move_to_end(cache_key)
+        while len(_pgn_analysis_cache) > _PGN_CACHE_MAX:
+            _pgn_analysis_cache.popitem(last=False)
+    return analysis
+
+
+def _score_analyzed_game(analysis: dict[str, Any]) -> dict[str, Any]:
+    """Score pre-evaluated plies with all 7 ML models, K-Means, Monte Carlo, and Game Review."""
     model_suite.reload_if_needed()
     reports: dict[str, Any] = {}
     for side in ("white", "black"):
@@ -296,13 +341,22 @@ def _run_pgn_analysis(
             reports[side] = {"error": str(exc)}
 
     return {
-        "headers": analysis["headers"],
-        "total_plies": analysis["total_plies"],
+        "headers": analysis.get("headers", {}),
+        "total_plies": analysis.get("total_plies") or len(analysis.get("plies", [])),
         "plies": analysis["plies"],
         "white_report": reports.get("white"),
         "black_report": reports.get("black"),
         "game_review": build_game_review(analysis),
     }
+
+
+def _run_pgn_analysis(
+    pgn: str,
+    time_per_ply: float,
+    on_progress: Callable[[int, int, str], None] | None = None,
+) -> dict[str, Any]:
+    analysis = _get_or_analyze_pgn(pgn, time_per_ply=time_per_ply, max_plies=180, on_progress=on_progress)
+    return _score_analyzed_game(analysis)
 
 
 def _run_game_review(
@@ -311,15 +365,7 @@ def _run_game_review(
     on_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     """Run Stockfish ply evaluation and produce a Chess.com-style Game Review payload."""
-    with StockfishAnalyzer(threads=2, hash_mb=64) as analyzer:
-        analysis = analyzer.analyze_pgn(
-            pgn_text=pgn,
-            time_per_ply=time_per_ply,
-            multipv=3,
-            max_plies=220,
-            on_progress=on_progress,
-        )
-
+    analysis = _get_or_analyze_pgn(pgn, time_per_ply=time_per_ply, max_plies=220, on_progress=on_progress)
     return {
         "headers": analysis["headers"],
         "total_plies": analysis["total_plies"],
@@ -333,6 +379,7 @@ def _run_batch_pgn_audit(
     target_player: str | None,
     time_per_ply: float,
     max_games: int,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     pgn_io = io.StringIO(pgn_batch)
     parsed_games: list[tuple[chess.pgn.Game, str]] = []
@@ -380,14 +427,17 @@ def _run_batch_pgn_audit(
 
     model_suite.reload_if_needed()
     game_rows: list[dict[str, Any]] = []
+    total_selected = len(selected)
     with StockfishAnalyzer(threads=2, hash_mb=64) as analyzer:
-        for label, side, matchup, pgn_str in selected:
+        for game_idx, (label, side, matchup, pgn_str) in enumerate(selected, start=1):
             analysis = analyzer.analyze_pgn(
                 pgn_text=pgn_str,
                 time_per_ply=time_per_ply,
                 multipv=3,
                 max_plies=150,
             )
+            if on_progress is not None:
+                on_progress(game_idx, total_selected, matchup)
             feats = extract_player_features(analysis, color=side)
             verdict = model_suite.predict_player(feats)
             q_summary = _compute_side_quality_summary(analysis["plies"], side)
@@ -511,6 +561,18 @@ def _play_bot_move_sync(fen: str, elo: int, time_limit: float) -> dict[str, Any]
         }
 
 
+@app.post("/api/score-plies")
+async def score_plies(req: ScorePliesRequest) -> dict[str, Any]:
+    """Run ML cheating detection + review scoring on pre-evaluated Stockfish plies without re-running Stockfish."""
+    analysis = {
+        "headers": req.headers,
+        "total_plies": req.total_plies or len(req.plies),
+        "plies": req.plies,
+    }
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(engine_executor, _score_analyzed_game, analysis)
+
+
 @app.post("/api/review-game")
 async def review_game(req: AnalyzePGNRequest) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
@@ -589,16 +651,70 @@ async def ws_review_game(websocket: WebSocket) -> None:
     await _handle_pgn_websocket(websocket, _run_game_review)
 
 
+@app.websocket("/ws/analyze-batch-pgn")
+async def ws_analyze_batch_pgn(websocket: WebSocket) -> None:
+    """Stream game-by-game multi-game PGN cheating audit progress over WebSocket."""
+    await websocket.accept()
+    try:
+        req = await websocket.receive_json()
+        pgn_batch = str(req.get("pgn_batch", ""))
+        target_player = req.get("target_player")
+        time_per_ply = float(req.get("time_per_ply", 0.03))
+        max_games = max(1, min(12, int(req.get("max_games", 8))))
+        if len(pgn_batch.strip()) < 10:
+            await websocket.send_json({"type": "error", "detail": "Batch PGN text is too short."})
+            return
+
+        loop = asyncio.get_running_loop()
+
+        def progress_cb(game_idx: int, total_games: int, matchup: str) -> None:
+            asyncio.run_coroutine_threadsafe(
+                websocket.send_json(
+                    {
+                        "type": "progress",
+                        "game_idx": game_idx,
+                        "total_games": total_games,
+                        "matchup": matchup,
+                    }
+                ),
+                loop,
+            )
+
+        result = await loop.run_in_executor(
+            engine_executor,
+            _run_batch_pgn_audit,
+            pgn_batch,
+            target_player,
+            time_per_ply,
+            max_games,
+            progress_cb,
+        )
+        await websocket.send_json({"type": "complete", "result": result})
+    except WebSocketDisconnect:
+        pass
+    except ValueError as exc:
+        try:
+            await websocket.send_json({"type": "error", "detail": str(exc)})
+        except Exception:
+            pass
+    except Exception as exc:
+        try:
+            await websocket.send_json({"type": "error", "detail": f"Batch audit error: {exc}"})
+        except Exception:
+            pass
+
+
 @app.websocket("/ws/live-analysis")
 async def ws_live_analysis(websocket: WebSocket) -> None:
     """
     Persistent WebSocket for real-time Chess.com-style suggestions & WDL eval bar.
-    Keeps one warm Stockfish instance per connection and always prioritizes the latest FEN.
+    Keeps one warm Stockfish instance per connection and cancels stale searches immediately.
     """
     await websocket.accept()
     analyzer = StockfishAnalyzer(threads=2, hash_mb=64)
     latest_request: dict[str, Any] | None = None
     request_event = asyncio.Event()
+    current_cancel = threading.Event()
     closed = False
 
     async def reader_loop() -> None:
@@ -607,12 +723,15 @@ async def ws_live_analysis(websocket: WebSocket) -> None:
             while True:
                 data = await websocket.receive_json()
                 latest_request = data
+                current_cancel.set()
                 request_event.set()
         except WebSocketDisconnect:
             closed = True
+            current_cancel.set()
             request_event.set()
         except Exception:
             closed = True
+            current_cancel.set()
             request_event.set()
 
     async def eval_loop() -> None:
@@ -638,6 +757,8 @@ async def ws_live_analysis(websocket: WebSocket) -> None:
                 await websocket.send_json({"error": "Invalid FEN", "fen": fen})
                 continue
 
+            current_cancel.clear()
+
             # Pass 1: quick snappy preview (0.05s) so UI updates immediately
             fast_res = await loop.run_in_executor(
                 live_executor,
@@ -646,16 +767,18 @@ async def ws_live_analysis(websocket: WebSocket) -> None:
                 min(0.05, time_limit),
                 None,
                 multipv,
+                current_cancel,
             )
+            if fast_res is None or closed:
+                continue
             fast_res["pass"] = "fast"
-            if not closed:
-                await websocket.send_json(fast_res)
+            await websocket.send_json(fast_res)
 
             # Skip deep pass if a newer board position already arrived
-            if request_event.is_set() or closed or time_limit <= 0.06:
+            if request_event.is_set() or current_cancel.is_set() or closed or time_limit <= 0.06:
                 continue
 
-            # Pass 2: deeper refined evaluation
+            # Pass 2: deeper refined interruptible evaluation
             deep_res = await loop.run_in_executor(
                 live_executor,
                 analyzer.evaluate_fen,
@@ -663,9 +786,10 @@ async def ws_live_analysis(websocket: WebSocket) -> None:
                 time_limit,
                 None,
                 multipv,
+                current_cancel,
             )
-            deep_res["pass"] = "deep"
-            if not closed and not request_event.is_set():
+            if deep_res is not None and not closed and not request_event.is_set():
+                deep_res["pass"] = "deep"
                 await websocket.send_json(deep_res)
 
     try:
