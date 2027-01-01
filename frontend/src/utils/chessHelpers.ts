@@ -897,3 +897,21 @@ export const REVIEW_ICON_COLORS: Record<
     headline: 'is a Blunder',
   },
 };
+
+/**
+ * Scroll `child` into view strictly inside `container` without scrolling ancestor containers or the window.
+ */
+export function scrollChildInsideContainer(
+  container: HTMLElement | null,
+  child: HTMLElement | null
+): void {
+  if (!container || !child) return;
+  const cRect = container.getBoundingClientRect();
+  const elRect = child.getBoundingClientRect();
+  const padding = 4;
+  if (elRect.top < cRect.top + padding) {
+    container.scrollTop -= cRect.top + padding - elRect.top;
+  } else if (elRect.bottom > cRect.bottom - padding) {
+    container.scrollTop += elRect.bottom - (cRect.bottom - padding);
+  }
+}

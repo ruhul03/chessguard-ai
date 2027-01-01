@@ -281,6 +281,7 @@ class StockfishAnalyzer:
         multipv: int = 3,
         max_plies: int = 200,
         on_progress: Callable[[int, int, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Analyze every ply of a PGN game and return headers + per-ply evaluations."""
         self.open()
@@ -312,6 +313,8 @@ class StockfishAnalyzer:
         # Evaluating pre-move directly with multipv gives top-3 + eval gap cleanly.
         for ply_idx, node in enumerate(mainline_nodes, start=1):
             if ply_idx > max_plies:
+                break
+            if cancel_event is not None and cancel_event.is_set():
                 break
 
             move = node.move

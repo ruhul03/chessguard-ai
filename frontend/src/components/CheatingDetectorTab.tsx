@@ -48,6 +48,7 @@ import {
   findCheckedKingSquare,
   playChessSound,
   QUALITY_BADGE_STYLES,
+  scrollChildInsideContainer,
   soundForSan,
 } from '../utils/chessHelpers';
 
@@ -278,10 +279,11 @@ interface CachedAnalysisEntry {
 }
 
 export const CheatingDetectorTab: React.FC<{
+  isActive?: boolean;
   externalData?: { pgn: string; preEvaluated?: GameReviewResponse; nonce: number } | null;
   onOpenInLiveBoard?: (fen: string) => void;
   onOpenInReview?: (pgn: string, preEvaluated?: AnalyzePGNResponse) => void;
-}> = ({ externalData, onOpenInLiveBoard, onOpenInReview }) => {
+}> = ({ isActive = true, externalData, onOpenInLiveBoard, onOpenInReview }) => {
   const [auditMode, setAuditMode] = useState<'single' | 'batch'>('single');
   const [pgnText, setPgnText] = useState<string>('');
   const [targetPlayer, setTargetPlayer] = useState<string>('');
@@ -310,11 +312,13 @@ export const CheatingDetectorTab: React.FC<{
   const [chartMode, setChartMode] = useState<'win' | 'cpl' | 'time'>('win');
   const [muted, setMuted] = useState<boolean>(false);
   const handledExternalNonceRef = useRef<number | null>(null);
+  const moveListContainerRef = useRef<HTMLDivElement | null>(null);
   const activeMoveBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
-    activeMoveBtnRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  }, [selectedPlyIdx]);
+    if (!isActive) return;
+    scrollChildInsideContainer(moveListContainerRef.current, activeMoveBtnRef.current);
+  }, [isActive, selectedPlyIdx]);
 
   const loadSample = async (
     kind: 'human_game' | 'cheating_game' | 'selective_cheating_game'
@@ -615,10 +619,10 @@ export const CheatingDetectorTab: React.FC<{
 
   // Keyboard navigation in replay
   useEffect(() => {
-    if (!result || result.plies.length === 0) return;
+    if (!isActive || !result || result.plies.length === 0) return;
     const handleKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         setSelectedPlyIdx((i) => Math.max(0, i - 1));
@@ -641,7 +645,7 @@ export const CheatingDetectorTab: React.FC<{
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [muted, result]);
+  }, [isActive, muted, result]);
 
   const currentPly = result?.plies[selectedPlyIdx] ?? null;
   const currentFen = currentPly?.fen_after ?? new Chess().fen();
@@ -1089,7 +1093,7 @@ export const CheatingDetectorTab: React.FC<{
                       options={{
                         position: currentFen,
                         boardOrientation: orientation,
-                        animationDurationInMs: 110,
+                        animationDurationInMs: 65,
                         allowDragging: false,
                         arrows,
                         squareStyles,
@@ -1122,7 +1126,13 @@ export const CheatingDetectorTab: React.FC<{
                 </span>
                 <button
                   onClick={() =>
-                    setSelectedPlyIdx((i) => Math.min(result.plies.length - 1, i + 1))
+                    setSelectedPlyIdx((i) => {
+                      const next = Math.min(result.plies.length - 1, i + 1);
+                      if (next !== i) {
+                        playChessSound(soundForSan(result.plies[next].san), muted);
+                      }
+                      return next;
+                    })
                   }
                   className="p-2 rounded-lg bg-[#262421] hover:bg-stone-700 border border-stone-700 cursor-pointer"
                   aria-label="Next move"
@@ -1329,7 +1339,10 @@ export const CheatingDetectorTab: React.FC<{
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400 mb-2">
                   Paired Move Forensics
                 </h3>
-                <div className="max-h-60 overflow-y-auto divide-y divide-stone-800/80 text-xs">
+                <div
+                  ref={moveListContainerRef}
+                  className="max-h-60 overflow-y-auto divide-y divide-stone-800/80 text-xs"
+                >
                   {movePairs.map((pair) => (
                     <div key={pair.moveNumber} className="grid grid-cols-12 items-center py-1 gap-1">
                       <span className="col-span-2 text-stone-500 pl-1">{pair.moveNumber}.</span>

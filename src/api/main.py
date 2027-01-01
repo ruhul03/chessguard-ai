@@ -49,6 +49,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def _no_cache_html(request: Any, call_next: Callable[[Any], Any]) -> Any:
+    response = await call_next(request)
+    if request.url.path in ("/", "/index.html"):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return response
+
 if PLOTS_DIR.exists():
     app.mount("/api/plots", StaticFiles(directory=str(PLOTS_DIR)), name="plots")
 
@@ -226,6 +234,16 @@ def fetch_lichess_game(req: FetchLichessRequest) -> dict[str, str]:
     except requests.RequestException as exc:
         raise HTTPException(status_code=502, detail=f"Failed to contact Lichess: {exc}") from exc
 
+    if resp.status_code == 429:
+        raise HTTPException(
+            status_code=429,
+            detail="Lichess rate limit reached. Please wait a moment and try again.",
+        )
+    if resp.status_code >= 500:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Lichess server returned status {resp.status_code}.",
+        )
     if resp.status_code != 200 or not resp.text.strip():
         raise HTTPException(
             status_code=404,
@@ -293,6 +311,7 @@ def _get_or_analyze_pgn(
     time_per_ply: float,
     max_plies: int = 180,
     on_progress: Callable[[int, int, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Return cached Stockfish ply analysis or evaluate via StockfishAnalyzer and cache it."""
     norm = pgn.strip()
@@ -313,13 +332,15 @@ def _get_or_analyze_pgn(
             multipv=3,
             max_plies=max_plies,
             on_progress=on_progress,
+            cancel_event=cancel_event,
         )
 
-    with _pgn_cache_lock:
-        _pgn_analysis_cache[cache_key] = analysis
-        _pgn_analysis_cache.move_to_end(cache_key)
-        while len(_pgn_analysis_cache) > _PGN_CACHE_MAX:
-            _pgn_analysis_cache.popitem(last=False)
+    if cancel_event is None or not cancel_event.is_set():
+        with _pgn_cache_lock:
+            _pgn_analysis_cache[cache_key] = analysis
+            _pgn_analysis_cache.move_to_end(cache_key)
+            while len(_pgn_analysis_cache) > _PGN_CACHE_MAX:
+                _pgn_analysis_cache.popitem(last=False)
     return analysis
 
 
@@ -354,8 +375,15 @@ def _run_pgn_analysis(
     pgn: str,
     time_per_ply: float,
     on_progress: Callable[[int, int, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
-    analysis = _get_or_analyze_pgn(pgn, time_per_ply=time_per_ply, max_plies=180, on_progress=on_progress)
+    analysis = _get_or_analyze_pgn(
+        pgn,
+        time_per_ply=time_per_ply,
+        max_plies=180,
+        on_progress=on_progress,
+        cancel_event=cancel_event,
+    )
     return _score_analyzed_game(analysis)
 
 
@@ -363,9 +391,16 @@ def _run_game_review(
     pgn: str,
     time_per_ply: float,
     on_progress: Callable[[int, int, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Run Stockfish ply evaluation and produce a Chess.com-style Game Review payload."""
-    analysis = _get_or_analyze_pgn(pgn, time_per_ply=time_per_ply, max_plies=220, on_progress=on_progress)
+    analysis = _get_or_analyze_pgn(
+        pgn,
+        time_per_ply=time_per_ply,
+        max_plies=220,
+        on_progress=on_progress,
+        cancel_event=cancel_event,
+    )
     return {
         "headers": analysis["headers"],
         "total_plies": analysis["total_plies"],
@@ -380,6 +415,7 @@ def _run_batch_pgn_audit(
     time_per_ply: float,
     max_games: int,
     on_progress: Callable[[int, int, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     pgn_io = io.StringIO(pgn_batch)
     parsed_games: list[tuple[chess.pgn.Game, str]] = []
@@ -430,12 +466,17 @@ def _run_batch_pgn_audit(
     total_selected = len(selected)
     with StockfishAnalyzer(threads=2, hash_mb=64) as analyzer:
         for game_idx, (label, side, matchup, pgn_str) in enumerate(selected, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                break
             analysis = analyzer.analyze_pgn(
                 pgn_text=pgn_str,
                 time_per_ply=time_per_ply,
                 multipv=3,
                 max_plies=150,
+                cancel_event=cancel_event,
             )
+            if cancel_event is not None and cancel_event.is_set():
+                break
             if on_progress is not None:
                 on_progress(game_idx, total_selected, matchup)
             feats = extract_player_features(analysis, color=side)
@@ -597,46 +638,91 @@ async def play_bot_move(req: BotMoveRequest) -> dict[str, Any]:
     )
 
 
+def _safe_ws_send_threadsafe(
+    websocket: WebSocket,
+    loop: asyncio.AbstractEventLoop,
+    disconnected: threading.Event,
+    payload: dict[str, Any],
+) -> None:
+    if disconnected.is_set():
+        return
+    fut = asyncio.run_coroutine_threadsafe(websocket.send_json(payload), loop)
+
+    def _consume_exc(done_fut: Any) -> None:
+        try:
+            done_fut.result()
+        except Exception:
+            disconnected.set()
+
+    fut.add_done_callback(_consume_exc)
+
+
+async def _watch_ws_disconnect(websocket: WebSocket, disconnected: threading.Event) -> None:
+    """Set `disconnected` immediately if the WebSocket client closes before worker finishes."""
+    try:
+        while not disconnected.is_set():
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                disconnected.set()
+                break
+    except WebSocketDisconnect:
+        disconnected.set()
+    except Exception:
+        pass
+
+
 async def _handle_pgn_websocket(
     websocket: WebSocket,
-    worker_fn: Callable[[str, float, Callable[[int, int, str], None]], dict[str, Any]],
+    worker_fn: Callable[
+        [str, float, Callable[[int, int, str], None], threading.Event], dict[str, Any]
+    ],
 ) -> None:
     """Shared WebSocket handler streaming ply-by-ply progress for PGN analysis or Game Review."""
     await websocket.accept()
+    disconnected = threading.Event()
+    watcher_task: asyncio.Task[None] | None = None
     try:
         req = await websocket.receive_json()
         pgn = str(req.get("pgn", ""))
-        time_per_ply = float(req.get("time_per_ply", 0.04))
+        time_per_ply = max(0.01, min(0.5, float(req.get("time_per_ply", 0.04))))
         if len(pgn.strip()) < 5:
             await websocket.send_json({"type": "error", "detail": "PGN text is empty."})
             return
 
         loop = asyncio.get_running_loop()
+        watcher_task = asyncio.create_task(_watch_ws_disconnect(websocket, disconnected))
 
         def progress_cb(ply: int, total: int, san: str) -> None:
-            asyncio.run_coroutine_threadsafe(
-                websocket.send_json(
-                    {"type": "progress", "ply": ply, "total_plies": total, "san": san}
-                ),
+            _safe_ws_send_threadsafe(
+                websocket,
                 loop,
+                disconnected,
+                {"type": "progress", "ply": ply, "total_plies": total, "san": san},
             )
 
         result = await loop.run_in_executor(
-            engine_executor, worker_fn, pgn, time_per_ply, progress_cb
+            engine_executor, worker_fn, pgn, time_per_ply, progress_cb, disconnected
         )
-        await websocket.send_json({"type": "complete", "result": result})
+        if not disconnected.is_set():
+            await websocket.send_json({"type": "complete", "result": result})
     except WebSocketDisconnect:
-        pass
+        disconnected.set()
     except ValueError as exc:
-        try:
-            await websocket.send_json({"type": "error", "detail": str(exc)})
-        except Exception:
-            pass
+        if not disconnected.is_set():
+            try:
+                await websocket.send_json({"type": "error", "detail": str(exc)})
+            except Exception:
+                pass
     except Exception as exc:
-        try:
-            await websocket.send_json({"type": "error", "detail": f"Analysis error: {exc}"})
-        except Exception:
-            pass
+        if not disconnected.is_set():
+            try:
+                await websocket.send_json({"type": "error", "detail": f"Analysis error: {exc}"})
+            except Exception:
+                pass
+    finally:
+        disconnected.set()
+        if watcher_task is not None and not watcher_task.done():
+            watcher_task.cancel()
 
 
 @app.websocket("/ws/analyze-pgn")
@@ -655,29 +741,32 @@ async def ws_review_game(websocket: WebSocket) -> None:
 async def ws_analyze_batch_pgn(websocket: WebSocket) -> None:
     """Stream game-by-game multi-game PGN cheating audit progress over WebSocket."""
     await websocket.accept()
+    disconnected = threading.Event()
+    watcher_task: asyncio.Task[None] | None = None
     try:
         req = await websocket.receive_json()
         pgn_batch = str(req.get("pgn_batch", ""))
         target_player = req.get("target_player")
-        time_per_ply = float(req.get("time_per_ply", 0.03))
+        time_per_ply = max(0.01, min(0.25, float(req.get("time_per_ply", 0.03))))
         max_games = max(1, min(12, int(req.get("max_games", 8))))
         if len(pgn_batch.strip()) < 10:
             await websocket.send_json({"type": "error", "detail": "Batch PGN text is too short."})
             return
 
         loop = asyncio.get_running_loop()
+        watcher_task = asyncio.create_task(_watch_ws_disconnect(websocket, disconnected))
 
         def progress_cb(game_idx: int, total_games: int, matchup: str) -> None:
-            asyncio.run_coroutine_threadsafe(
-                websocket.send_json(
-                    {
-                        "type": "progress",
-                        "game_idx": game_idx,
-                        "total_games": total_games,
-                        "matchup": matchup,
-                    }
-                ),
+            _safe_ws_send_threadsafe(
+                websocket,
                 loop,
+                disconnected,
+                {
+                    "type": "progress",
+                    "game_idx": game_idx,
+                    "total_games": total_games,
+                    "matchup": matchup,
+                },
             )
 
         result = await loop.run_in_executor(
@@ -688,20 +777,28 @@ async def ws_analyze_batch_pgn(websocket: WebSocket) -> None:
             time_per_ply,
             max_games,
             progress_cb,
+            disconnected,
         )
-        await websocket.send_json({"type": "complete", "result": result})
+        if not disconnected.is_set():
+            await websocket.send_json({"type": "complete", "result": result})
     except WebSocketDisconnect:
-        pass
+        disconnected.set()
     except ValueError as exc:
-        try:
-            await websocket.send_json({"type": "error", "detail": str(exc)})
-        except Exception:
-            pass
+        if not disconnected.is_set():
+            try:
+                await websocket.send_json({"type": "error", "detail": str(exc)})
+            except Exception:
+                pass
     except Exception as exc:
-        try:
-            await websocket.send_json({"type": "error", "detail": f"Batch audit error: {exc}"})
-        except Exception:
-            pass
+        if not disconnected.is_set():
+            try:
+                await websocket.send_json({"type": "error", "detail": f"Batch audit error: {exc}"})
+            except Exception:
+                pass
+    finally:
+        disconnected.set()
+        if watcher_task is not None and not watcher_task.done():
+            watcher_task.cancel()
 
 
 @app.websocket("/ws/live-analysis")
@@ -735,7 +832,7 @@ async def ws_live_analysis(websocket: WebSocket) -> None:
             request_event.set()
 
     async def eval_loop() -> None:
-        nonlocal latest_request
+        nonlocal latest_request, closed
         loop = asyncio.get_running_loop()
         while not closed:
             await request_event.wait()
@@ -748,13 +845,17 @@ async def ws_live_analysis(websocket: WebSocket) -> None:
                 continue
 
             fen = str(req["fen"])
-            multipv = int(req.get("multipv", 3))
-            time_limit = float(req.get("time_limit", LIVE_ANALYSIS_TIME))
+            multipv = max(1, min(5, int(req.get("multipv", 3))))
+            time_limit = max(0.02, min(2.0, float(req.get("time_limit", LIVE_ANALYSIS_TIME))))
 
             try:
                 chess.Board(fen)
             except ValueError:
-                await websocket.send_json({"error": "Invalid FEN", "fen": fen})
+                try:
+                    await websocket.send_json({"error": "Invalid FEN", "fen": fen})
+                except (WebSocketDisconnect, RuntimeError):
+                    closed = True
+                    break
                 continue
 
             current_cancel.clear()
@@ -769,13 +870,29 @@ async def ws_live_analysis(websocket: WebSocket) -> None:
                 multipv,
                 current_cancel,
             )
-            if fast_res is None or closed:
+            if (
+                fast_res is None
+                or closed
+                or current_cancel.is_set()
+                or request_event.is_set()
+                or req is not latest_request
+            ):
                 continue
             fast_res["pass"] = "fast"
-            await websocket.send_json(fast_res)
+            try:
+                await websocket.send_json(fast_res)
+            except (WebSocketDisconnect, RuntimeError):
+                closed = True
+                break
 
             # Skip deep pass if a newer board position already arrived
-            if request_event.is_set() or current_cancel.is_set() or closed or time_limit <= 0.06:
+            if (
+                request_event.is_set()
+                or current_cancel.is_set()
+                or closed
+                or time_limit <= 0.06
+                or req is not latest_request
+            ):
                 continue
 
             # Pass 2: deeper refined interruptible evaluation
@@ -788,9 +905,19 @@ async def ws_live_analysis(websocket: WebSocket) -> None:
                 multipv,
                 current_cancel,
             )
-            if deep_res is not None and not closed and not request_event.is_set():
+            if (
+                deep_res is not None
+                and not closed
+                and not current_cancel.is_set()
+                and not request_event.is_set()
+                and req is latest_request
+            ):
                 deep_res["pass"] = "deep"
-                await websocket.send_json(deep_res)
+                try:
+                    await websocket.send_json(deep_res)
+                except (WebSocketDisconnect, RuntimeError):
+                    closed = True
+                    break
 
     try:
         await asyncio.gather(reader_loop(), eval_loop())

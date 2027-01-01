@@ -154,6 +154,7 @@ export function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
         <div className={activeTab === 'live' ? '' : 'hidden'}>
           <LiveBoardTab
+            isActive={activeTab === 'live'}
             onSendToDetector={(pgn) => handleSendToDetector(pgn)}
             onSendToReview={(pgn) => handleSendToReview(pgn, true)}
             externalFen={sharedFen}
@@ -163,6 +164,7 @@ export function App() {
           <div className={activeTab === 'review' ? '' : 'hidden'}>
             <Suspense fallback={<TabLoadingFallback />}>
               <GameReviewTab
+                isActive={activeTab === 'review'}
                 externalPgn={sharedReviewData}
                 onSendToDetector={handleSendToDetector}
                 onOpenInLiveBoard={handleOpenInLiveBoard}
@@ -174,6 +176,7 @@ export function App() {
           <div className={activeTab === 'detector' ? '' : 'hidden'}>
             <Suspense fallback={<TabLoadingFallback />}>
               <CheatingDetectorTab
+                isActive={activeTab === 'detector'}
                 externalData={sharedDetectorData}
                 onOpenInLiveBoard={handleOpenInLiveBoard}
                 onOpenInReview={(pgn, preEval) => handleSendToReview(pgn, true, preEval)}

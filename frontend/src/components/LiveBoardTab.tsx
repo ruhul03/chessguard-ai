@@ -96,6 +96,7 @@ interface QueuedPremove {
 }
 
 interface LiveBoardTabProps {
+  isActive?: boolean;
   onSendToDetector?: (pgn: string) => void;
   onSendToReview?: (pgn: string) => void;
   externalFen?: { fen: string; nonce: number } | null;
@@ -116,6 +117,7 @@ function formatClock(ms: number): string {
 const LIVE_SESSION_KEY = 'chessguard_live_session_v1';
 
 export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
+  isActive = true,
   onSendToDetector,
   onSendToReview,
   externalFen,
@@ -175,6 +177,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
   const [clocksMs, setClocksMs] = useState<{ w: number; b: number }>({ w: 0, b: 0 });
   const [fenInput, setFenInput] = useState<string>('');
   const [pgnInput, setPgnInput] = useState<string>('');
+  const [pgnHeaders, setPgnHeaders] = useState<Record<string, string>>({});
   const [showPgnLoader, setShowPgnLoader] = useState<boolean>(false);
   const [ioStatus, setIoStatus] = useState<string | null>(null);
   const [copiedType, setCopiedType] = useState<'fen' | 'pgn' | 'png' | null>(null);
@@ -197,6 +200,16 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
   });
   const botReqIdRef = useRef<number>(0);
   const handledExternalFenNonceRef = useRef<number | null>(null);
+  const mutedRef = useRef<boolean>(muted);
+  const timeControlRef = useRef<TimeControlKey>(timeControl);
+
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
+
+  useEffect(() => {
+    timeControlRef.current = timeControl;
+  }, [timeControl]);
 
   // Apply external FEN when sent from Game Review or Cheating Detector
   useEffect(() => {
@@ -207,6 +220,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
       try {
         const loaded = new Chess(externalFen.fen);
         setStartFen(loaded.fen());
+        setPgnHeaders({});
         setGame(loaded);
         setHistory([]);
         setViewIndex(-1);
@@ -280,19 +294,30 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
       const now = performance.now();
       const delta = now - lastTick;
       lastTick = now;
-      setClocksMs((prev) => {
-        const nextVal = Math.max(0, prev[turn] - delta);
-        if (nextVal === 0) {
-          const winner = turn === 'w' ? 'Black' : 'White';
-          setManualOutcome(`Timeout — ${winner} wins on time!`);
-          playChessSound('gameover', muted);
-        }
-        return { ...prev, [turn]: nextVal };
-      });
+      setClocksMs((prev) => ({
+        ...prev,
+        [turn]: Math.max(0, prev[turn] - delta),
+      }));
     }, 100);
 
     return () => window.clearInterval(id);
-  }, [game, history.length, manualOutcome, muted, timeControl]);
+  }, [game, history.length, manualOutcome, timeControl]);
+
+  // Detect clock flag cleanly outside state updater
+  useEffect(() => {
+    if (timeControl === 'untimed' || history.length === 0 || manualOutcome || game.isGameOver()) {
+      return;
+    }
+    const turn = game.turn();
+    if (clocksMs[turn] <= 0) {
+      const winner = turn === 'w' ? 'Black' : 'White';
+      const timer = window.setTimeout(() => {
+        setManualOutcome(`Timeout — ${winner} wins on time!`);
+        playChessSound('gameover', mutedRef.current);
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, [clocksMs, game, history.length, manualOutcome, timeControl]);
 
   const selectTimeControl = (tc: TimeControlKey) => {
     setTimeControl(tc);
@@ -368,9 +393,10 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
 
   // Keyboard arrow navigation
   useEffect(() => {
+    if (!isActive) return;
     const handleKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         setViewIndex((prev) => {
@@ -399,7 +425,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [history.length]);
+  }, [history.length, isActive]);
 
   const executeMove = useCallback(
     (sourceSquare: string, targetSquare: string, promotionPiece: string = 'q'): boolean => {
@@ -529,8 +555,11 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
     ]
   );
 
-  const tryMoveOrPromptPromotion = useCallback(
-    (sourceSquare: string, targetSquare: string): boolean => {
+  const handleMoveOrPremove = useCallback(
+    (
+      sourceSquare: string,
+      targetSquare: string
+    ): 'moved' | 'premove' | 'prompt' | 'invalid' => {
       // Allow queuing premove (with promotion picker if needed) while bot thinks
       if (playVsBot && game.turn() === botColor && !isGameEnded) {
         const movingPiece = game.get(sourceSquare as Square);
@@ -548,12 +577,13 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
               color: humanColor,
               isPremove: true,
             });
-            return false;
+            return 'prompt';
           }
           setPremove({ from: sourceSquare, to: targetSquare, promotion: 'q' });
           setSelectedSquare(null);
+          return 'premove';
         }
-        return false;
+        return 'invalid';
       }
 
       const board = new Chess(currentFen);
@@ -571,13 +601,13 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
         );
         if (canPromote && piece) {
           if (autoQueen) {
-            return executeMove(sourceSquare, targetSquare, 'q');
+            return executeMove(sourceSquare, targetSquare, 'q') ? 'moved' : 'invalid';
           }
           setPendingPromotion({ from: sourceSquare, to: targetSquare, color: piece.color });
-          return false;
+          return 'prompt';
         }
       }
-      return executeMove(sourceSquare, targetSquare, 'q');
+      return executeMove(sourceSquare, targetSquare, 'q') ? 'moved' : 'invalid';
     },
     [autoQueen, botColor, currentFen, executeMove, game, isGameEnded, playVsBot]
   );
@@ -602,6 +632,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
     if (game.turn() !== botColor) return;
 
     const reqId = ++botReqIdRef.current;
+    const controller = new AbortController();
     let cancelled = false;
     const loadingTimer = window.setTimeout(() => {
       if (!cancelled) setBotThinking(true);
@@ -611,6 +642,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fen: game.fen(), elo: botElo, time_limit: 0.25 }),
+      signal: controller.signal,
     })
       .then(async (r) => {
         const data = await r.json();
@@ -633,15 +665,17 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
           promotion: data.move.uci[4] || 'q',
         });
         if (mv) {
-          if (next.isGameOver()) playChessSound('gameover', muted);
-          else if (next.inCheck()) playChessSound('check', muted);
-          else if (mv.promotion) playChessSound('promote', muted);
-          else if (mv.flags.includes('k') || mv.flags.includes('q')) playChessSound('castle', muted);
-          else if (mv.captured) playChessSound('capture', muted);
-          else playChessSound('move', muted);
+          const isMuted = mutedRef.current;
+          if (next.isGameOver()) playChessSound('gameover', isMuted);
+          else if (next.inCheck()) playChessSound('check', isMuted);
+          else if (mv.promotion) playChessSound('promote', isMuted);
+          else if (mv.flags.includes('k') || mv.flags.includes('q')) playChessSound('castle', isMuted);
+          else if (mv.captured) playChessSound('capture', isMuted);
+          else playChessSound('move', isMuted);
 
-          if (timeControl !== 'untimed') {
-            const inc = TIME_CONTROLS[timeControl].incrementMs;
+          const activeTc = timeControlRef.current;
+          if (activeTc !== 'untimed') {
+            const inc = TIME_CONTROLS[activeTc].incrementMs;
             if (inc > 0) {
               setClocksMs((prev) => ({ ...prev, [botColor]: prev[botColor] + inc }));
             }
@@ -663,7 +697,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
         }
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!cancelled && !(err instanceof DOMException && err.name === 'AbortError')) {
           setIoStatus(err instanceof Error ? err.message : 'Failed to fetch bot move');
         }
       })
@@ -675,16 +709,17 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
 
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearTimeout(loadingTimer);
       botReqIdRef.current += 1;
       setBotThinking(false);
     };
-  }, [playVsBot, botColor, botElo, game, history, manualOutcome, muted, startFen, timeControl, viewIndex]);
+  }, [playVsBot, botColor, botElo, game, history, manualOutcome, startFen, viewIndex]);
 
   const onSquareClick = ({ square }: { square: string }) => {
     if (selectedSquare && selectedSquare !== square) {
-      const moved = tryMoveOrPromptPromotion(selectedSquare, square);
-      if (moved || premove) return;
+      const outcome = handleMoveOrPremove(selectedSquare, square);
+      if (outcome !== 'invalid') return;
     }
     if (isGameEnded) {
       setSelectedSquare(null);
@@ -725,6 +760,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
   const resetBoard = () => {
     const fresh = new Chess();
     setStartFen(fresh.fen());
+    setPgnHeaders({});
     setGame(fresh);
     setHistory([]);
     setViewIndex(-1);
@@ -744,6 +780,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
     try {
       const loaded = new Chess(fenInput.trim());
       setStartFen(loaded.fen());
+      setPgnHeaders({});
       setGame(loaded);
       setHistory([]);
       setViewIndex(-1);
@@ -762,7 +799,14 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
       const parsed = new Chess();
       parsed.loadPgn(rawPgn.trim());
       const verboseMoves = parsed.history({ verbose: true });
-      const initialFen = parsed.header().FEN || new Chess().fen();
+      const rawHeaders = parsed.getHeaders();
+      const preservedHeaders: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawHeaders)) {
+        if (v && k !== 'FEN' && k !== 'SetUp') {
+          preservedHeaders[k] = v;
+        }
+      }
+      const initialFen = rawHeaders.FEN || new Chess().fen();
       const replay = new Chess(initialFen);
       const entries: HistoryEntry[] = [];
       for (const mv of verboseMoves) {
@@ -778,6 +822,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
         });
       }
       setStartFen(initialFen);
+      setPgnHeaders(preservedHeaders);
       setGame(replay);
       setHistory(entries);
       setViewIndex(-1);
@@ -806,6 +851,9 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
 
   const fullPgnText = useMemo(() => {
     const b = new Chess(startFen);
+    for (const [k, v] of Object.entries(pgnHeaders)) {
+      b.setHeader(k, v);
+    }
     for (const h of history) {
       try {
         b.move({
@@ -818,7 +866,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
       }
     }
     return b.pgn();
-  }, [history, startFen]);
+  }, [history, pgnHeaders, startFen]);
 
   const copyText = (kind: 'fen' | 'pgn') => {
     const text = kind === 'fen' ? currentFen : displayedBoard.pgn() || fullPgnText;
@@ -1039,7 +1087,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
                 options={{
                   position: currentFen,
                   boardOrientation: orientation,
-                  animationDurationInMs: 110,
+                  animationDurationInMs: 65,
                   arrows,
                   squareStyles,
                   allowDrawingArrows: true,
@@ -1047,7 +1095,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
                   darkSquareStyle: { backgroundColor: themePalette.dark },
                   lightSquareStyle: { backgroundColor: themePalette.light },
                   onPieceDrop: ({ sourceSquare, targetSquare }) =>
-                    targetSquare ? tryMoveOrPromptPromotion(sourceSquare, targetSquare) : false,
+                    targetSquare ? handleMoveOrPremove(sourceSquare, targetSquare) === 'moved' : false,
                   onSquareClick,
                 }}
               />

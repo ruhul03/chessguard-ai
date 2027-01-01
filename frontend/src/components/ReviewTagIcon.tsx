@@ -7,7 +7,7 @@ export const ReviewTagIcon: React.FC<{
   size?: number;
   withShadow?: boolean;
   className?: string;
-}> = ({ tag, size = 20, withShadow = false, className = '' }) => {
+}> = React.memo(({ tag, size = 20, withShadow = false, className = '' }) => {
   const palette = REVIEW_ICON_COLORS[tag];
 
   const renderGlyph = () => {
@@ -143,11 +143,11 @@ export const ReviewTagIcon: React.FC<{
       width={size}
       height={size}
       viewBox="0 0 32 32"
-      className={`shrink-0 select-none ${withShadow ? 'drop-shadow-[0_2px_4px_rgba(0,0,0,0.65)]' : ''} ${className}`}
+      className={`shrink-0 select-none ${withShadow ? 'rounded-full shadow-[0_2px_5px_rgba(0,0,0,0.65)]' : ''} ${className}`}
       aria-label={tag}
     >
       <circle cx="16" cy="16" r="14.5" fill={palette.bg} stroke="#ffffff" strokeWidth="1.5" strokeOpacity="0.9" />
       {renderGlyph()}
     </svg>
   );
-};
+});

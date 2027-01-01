@@ -6,6 +6,7 @@ import chess
 from fastapi.testclient import TestClient
 
 from src.api.main import app
+from src.engine.game_review import _format_cp_eval
 from src.engine.stockfish_analyzer import StockfishAnalyzer
 from src.features.extractor import FEATURE_COLUMNS, extract_player_features
 
@@ -45,8 +46,13 @@ def test_stockfish_evaluate_fen() -> None:
 
 
 def test_analyze_pgn_and_extract_features() -> None:
+    cancel = threading.Event()
+    cancel.set()
     with StockfishAnalyzer(threads=1, hash_mb=32) as sf:
+        cancelled_analysis = sf.analyze_pgn(OPERA_GAME_PGN, time_per_ply=0.04, cancel_event=cancel)
+        assert cancelled_analysis["total_plies"] == 0
         analysis = sf.analyze_pgn(OPERA_GAME_PGN, time_per_ply=0.06, multipv=3)
+    assert _format_cp_eval(10000.0) == "#"
     assert analysis["total_plies"] == 33
     feats_w = extract_player_features(analysis, color="white")
     feats_b = extract_player_features(analysis, color="black")

@@ -56,6 +56,7 @@ import {
   playChessSound,
   preloadChessSounds,
   REVIEW_ICON_COLORS,
+  scrollChildInsideContainer,
   soundForSan,
 } from '../utils/chessHelpers';
 import type { BoardThemeKey } from '../utils/chessHelpers';
@@ -245,7 +246,239 @@ const ChessComComparisonCard: React.FC<{
   );
 });
 
+interface ChartPoint {
+  idx: number;
+  ply: number;
+  label: string;
+  advantage: number;
+  whiteWinPct: number;
+}
+
+const CHART_TOOLTIP_STYLE: React.CSSProperties = {
+  backgroundColor: '#1c1a17',
+  borderColor: '#44403c',
+  fontSize: '12px',
+};
+
+const CHART_AXIS_TICK = { fontSize: 10 } as const;
+
+const ReviewEvalChart = React.memo(function ReviewEvalChart({
+  chartData,
+  chartMetric,
+  currentPlyNumber,
+  onChangeMetric,
+  onSelectPly,
+}: {
+  chartData: ChartPoint[];
+  chartMetric: 'advantage' | 'win';
+  currentPlyNumber: number | null;
+  onChangeMetric: (metric: 'advantage' | 'win') => void;
+  onSelectPly: (idx: number) => void;
+}) {
+  return (
+    <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4">
+      <div className="flex items-center justify-between mb-2">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
+          {chartMetric === 'advantage'
+            ? 'Evaluation Advantage Graph (Click to Jump)'
+            : 'White Win Probability Timeline'}
+        </h3>
+        <div className="flex gap-1 bg-[#161512] p-0.5 rounded-lg border border-stone-800 text-[11px]">
+          <button
+            onClick={() => onChangeMetric('advantage')}
+            className={`px-2 py-0.5 rounded cursor-pointer ${
+              chartMetric === 'advantage'
+                ? 'bg-stone-200 text-stone-900 font-semibold'
+                : 'text-stone-400'
+            }`}
+          >
+            Eval (±10)
+          </button>
+          <button
+            onClick={() => onChangeMetric('win')}
+            className={`px-2 py-0.5 rounded cursor-pointer ${
+              chartMetric === 'win'
+                ? 'bg-emerald-600 text-white font-semibold'
+                : 'text-stone-400'
+            }`}
+          >
+            Win %
+          </button>
+        </div>
+      </div>
+      <div className="h-44 w-full">
+        <ResponsiveContainer width="100%" height="100%">
+          <AreaChart
+            data={chartData}
+            onClick={(state) => {
+              if (state && typeof state.activeTooltipIndex === 'number') {
+                onSelectPly(state.activeTooltipIndex);
+              }
+            }}
+          >
+            <CartesianGrid strokeDasharray="3 3" stroke="#2e2b27" />
+            <XAxis dataKey="ply" stroke="#78716c" tick={CHART_AXIS_TICK} />
+            <YAxis
+              domain={chartMetric === 'advantage' ? [-10, 10] : [0, 100]}
+              stroke="#78716c"
+              tick={CHART_AXIS_TICK}
+            />
+            <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
+            {chartMetric === 'advantage' ? (
+              <ReferenceLine y={0} stroke="#57534e" />
+            ) : (
+              <ReferenceLine y={50} stroke="#57534e" />
+            )}
+            {currentPlyNumber !== null && (
+              <ReferenceLine x={currentPlyNumber} stroke="#81b64c" strokeDasharray="2 2" />
+            )}
+            <Area
+              type="monotone"
+              isAnimationActive={false}
+              dataKey={chartMetric === 'advantage' ? 'advantage' : 'whiteWinPct'}
+              name={chartMetric === 'advantage' ? 'Eval (White +)' : 'White Win %'}
+              stroke={chartMetric === 'advantage' ? '#e7e5e4' : '#10b981'}
+              fill={chartMetric === 'advantage' ? '#f5f5f4' : '#10b981'}
+              fillOpacity={chartMetric === 'advantage' ? 0.35 : 0.22}
+            />
+          </AreaChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
+});
+
+interface MovePairRowData {
+  moveNumber: number;
+  white?: PlyAnalysis;
+  black?: PlyAnalysis;
+  wIdx: number;
+  bIdx: number;
+}
+
+const MovePairRow = React.memo(function MovePairRow({
+  pair,
+  wTag,
+  bTag,
+  wSelected,
+  bSelected,
+  wMatches,
+  bMatches,
+  activeMoveBtnRef,
+  onSelectPly,
+}: {
+  pair: MovePairRowData;
+  wTag?: ReviewTag;
+  bTag?: ReviewTag;
+  wSelected: boolean;
+  bSelected: boolean;
+  wMatches: boolean;
+  bMatches: boolean;
+  activeMoveBtnRef: React.MutableRefObject<HTMLButtonElement | null>;
+  onSelectPly: (idx: number) => void;
+}) {
+  return (
+    <div className="grid grid-cols-12 items-center py-1 gap-1">
+      <span className="col-span-2 text-stone-500 pl-1">{pair.moveNumber}.</span>
+      {pair.white && (
+        <button
+          ref={wSelected ? activeMoveBtnRef : undefined}
+          onClick={() => onSelectPly(pair.wIdx)}
+          className={`col-span-5 flex items-center justify-between px-2 py-1 rounded text-left cursor-pointer ${
+            wSelected
+              ? 'bg-emerald-500/25 text-stone-100 ring-1 ring-emerald-500/40'
+              : wMatches
+                ? 'hover:bg-stone-800/60 text-stone-200'
+                : 'opacity-35 hover:opacity-70 text-stone-400'
+          }`}
+        >
+          <span className="font-semibold">{pair.white.san}</span>
+          {wTag && <ReviewTagIcon tag={wTag} size={16} />}
+        </button>
+      )}
+      {pair.black && (
+        <button
+          ref={bSelected ? activeMoveBtnRef : undefined}
+          onClick={() => onSelectPly(pair.bIdx)}
+          className={`col-span-5 flex items-center justify-between px-2 py-1 rounded text-left cursor-pointer ${
+            bSelected
+              ? 'bg-emerald-500/25 text-stone-100 ring-1 ring-emerald-500/40'
+              : bMatches
+                ? 'hover:bg-stone-800/60 text-stone-200'
+                : 'opacity-35 hover:opacity-70 text-stone-400'
+          }`}
+        >
+          <span className="font-semibold">{pair.black.san}</span>
+          {bTag && <ReviewTagIcon tag={bTag} size={16} />}
+        </button>
+      )}
+    </div>
+  );
+});
+
+const AnnotatedMoveList = React.memo(function AnnotatedMoveList({
+  movePairs,
+  tagByPly,
+  selectedPlyIdx,
+  tagFilter,
+  listContainerRef,
+  activeMoveBtnRef,
+  onClearTagFilter,
+  onSelectPly,
+}: {
+  movePairs: MovePairRowData[];
+  tagByPly: Map<number, { tag: ReviewTag; coach_comment: string }>;
+  selectedPlyIdx: number;
+  tagFilter: ReviewTag | null;
+  listContainerRef: React.MutableRefObject<HTMLDivElement | null>;
+  activeMoveBtnRef: React.MutableRefObject<HTMLButtonElement | null>;
+  onClearTagFilter: () => void;
+  onSelectPly: (idx: number) => void;
+}) {
+  return (
+    <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4">
+      <div className="flex items-center justify-between mb-2">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
+          Annotated Move List
+        </h3>
+        {tagFilter && (
+          <button
+            onClick={onClearTagFilter}
+            className="text-[11px] text-amber-300 hover:text-amber-200 cursor-pointer"
+          >
+            Clear filter ({tagFilter}) ×
+          </button>
+        )}
+      </div>
+      <div
+        ref={listContainerRef}
+        className="max-h-64 overflow-y-auto divide-y divide-stone-800/80 text-xs"
+      >
+        {movePairs.map((pair) => {
+          const wTag = pair.white ? tagByPly.get(pair.white.ply)?.tag : undefined;
+          const bTag = pair.black ? tagByPly.get(pair.black.ply)?.tag : undefined;
+          return (
+            <MovePairRow
+              key={pair.moveNumber}
+              pair={pair}
+              wTag={wTag}
+              bTag={bTag}
+              wSelected={pair.wIdx === selectedPlyIdx}
+              bSelected={pair.bIdx === selectedPlyIdx}
+              wMatches={!tagFilter || wTag === tagFilter}
+              bMatches={!tagFilter || bTag === tagFilter}
+              activeMoveBtnRef={activeMoveBtnRef}
+              onSelectPly={onSelectPly}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
 interface GameReviewTabProps {
+  isActive?: boolean;
   externalPgn?: {
     pgn: string;
     autoRun?: boolean;
@@ -257,6 +490,7 @@ interface GameReviewTabProps {
 }
 
 export const GameReviewTab: React.FC<GameReviewTabProps> = ({
+  isActive = true,
   externalPgn,
   onSendToDetector,
   onOpenInLiveBoard,
@@ -290,11 +524,13 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
   const [retryBoardFen, setRetryBoardFen] = useState<string | null>(null);
   const [retrySelectedSq, setRetrySelectedSq] = useState<string | null>(null);
   const handledExternalNonceRef = useRef<number | null>(null);
+  const moveListContainerRef = useRef<HTMLDivElement | null>(null);
   const activeMoveBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
-    activeMoveBtnRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  }, [selectedPlyIdx]);
+    if (!isActive) return;
+    scrollChildInsideContainer(moveListContainerRef.current, activeMoveBtnRef.current);
+  }, [isActive, selectedPlyIdx]);
 
   const runReview = useCallback(
     async (sourcePgn: string) => {
@@ -476,7 +712,14 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
   );
 
   useEffect(() => {
-    if (!autoPlay || !reviewData || reviewData.plies.length === 0) return;
+    if (!isActive && autoPlay) {
+      const timer = window.setTimeout(() => setAutoPlay(false), 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, [autoPlay, isActive]);
+
+  useEffect(() => {
+    if (!isActive || !autoPlay || !reviewData || reviewData.plies.length === 0) return;
     const isLast = selectedPlyIdx >= reviewData.plies.length - 1;
     const timer = window.setTimeout(
       () => {
@@ -489,10 +732,10 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
       isLast ? 0 : 950
     );
     return () => window.clearTimeout(timer);
-  }, [autoPlay, reviewData, selectPly, selectedPlyIdx]);
+  }, [autoPlay, isActive, reviewData, selectPly, selectedPlyIdx]);
 
   useEffect(() => {
-    if (!reviewData || reviewData.plies.length === 0) return;
+    if (!isActive || !reviewData || reviewData.plies.length === 0) return;
     const handleKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -512,14 +755,14 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
         e.preventDefault();
         setAutoPlay(false);
         selectPly(reviewData.plies.length - 1, false);
-      } else if (e.key === ' ') {
+      } else if (e.key === ' ' && tag !== 'BUTTON') {
         e.preventDefault();
         setAutoPlay((p) => !p);
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [reviewData, selectPly, selectedPlyIdx]);
+  }, [isActive, reviewData, selectPly, selectedPlyIdx]);
 
   const currentPly = reviewData?.plies[selectedPlyIdx] ?? null;
 
@@ -599,57 +842,63 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
     });
   };
 
-  const handleRetryDrop = (sourceSquare: string, targetSquare: string): boolean => {
-    if (!retryMode || !currentPly) return false;
-    const b = new Chess(currentPly.fen_before);
-    let moved = null;
-    try {
-      moved = b.move({
-        from: sourceSquare as Square,
-        to: targetSquare as Square,
-        promotion: currentPly.best_move_uci[4] || 'q',
-      });
-    } catch {
-      return false;
-    }
-    if (!moved) return false;
+  const handleRetryDrop = useCallback(
+    (sourceSquare: string, targetSquare: string): boolean => {
+      if (!retryMode || !currentPly) return false;
+      const b = new Chess(currentPly.fen_before);
+      let moved = null;
+      try {
+        moved = b.move({
+          from: sourceSquare as Square,
+          to: targetSquare as Square,
+          promotion: currentPly.best_move_uci[4] || 'q',
+        });
+      } catch {
+        return false;
+      }
+      if (!moved) return false;
 
-    setRetrySelectedSq(null);
-    const uci = `${moved.from}${moved.to}${moved.promotion ?? ''}`;
-    const isBest =
-      uci === currentPly.best_move_uci || moved.san === currentPly.best_move_san;
-
-    if (isBest) {
-      setRetryBoardFen(b.fen());
-      playChessSound(soundForSan(moved.san), muted);
-      setRetryStatus({
-        kind: 'solved',
-        message: `Spot on! ${moved.san} is the engine's top move.`,
-      });
-    } else {
-      playChessSound(soundForSan(moved.san), muted);
-      setRetryStatus({
-        kind: 'wrong',
-        message: `${moved.san} is legal, but Stockfish prefers another move (${currentPly.best_move_san[0]}...). Try again!`,
-      });
-      setRetryBoardFen(currentPly.fen_before);
-    }
-    return true;
-  };
-
-  const handleRetrySquareClick = ({ square }: { square: string }) => {
-    if (!retryMode || !currentPly) return;
-    if (retrySelectedSq && retrySelectedSq !== square) {
-      if (handleRetryDrop(retrySelectedSq, square)) return;
-    }
-    const board = new Chess(displayedFen);
-    const piece = board.get(square as Square);
-    if (piece && piece.color === board.turn()) {
-      setRetrySelectedSq((prev) => (prev === square ? null : square));
-    } else {
       setRetrySelectedSq(null);
-    }
-  };
+      const uci = `${moved.from}${moved.to}${moved.promotion ?? ''}`;
+      const isBest =
+        uci === currentPly.best_move_uci || moved.san === currentPly.best_move_san;
+
+      if (isBest) {
+        setRetryBoardFen(b.fen());
+        playChessSound(soundForSan(moved.san), muted);
+        setRetryStatus({
+          kind: 'solved',
+          message: `Spot on! ${moved.san} is the engine's top move.`,
+        });
+      } else {
+        playChessSound(soundForSan(moved.san), muted);
+        setRetryStatus({
+          kind: 'wrong',
+          message: `${moved.san} is legal, but Stockfish prefers another move (${currentPly.best_move_san[0]}...). Try again!`,
+        });
+        setRetryBoardFen(currentPly.fen_before);
+      }
+      return true;
+    },
+    [currentPly, muted, retryMode]
+  );
+
+  const handleRetrySquareClick = useCallback(
+    ({ square }: { square: string }) => {
+      if (!retryMode || !currentPly) return;
+      if (retrySelectedSq && retrySelectedSq !== square) {
+        if (handleRetryDrop(retrySelectedSq, square)) return;
+      }
+      const board = new Chess(displayedFen);
+      const piece = board.get(square as Square);
+      if (piece && piece.color === board.turn()) {
+        setRetrySelectedSq((prev) => (prev === square ? null : square));
+      } else {
+        setRetrySelectedSq(null);
+      }
+    },
+    [currentPly, displayedFen, handleRetryDrop, retryMode, retrySelectedSq]
+  );
 
   const arrows: Arrow[] = useMemo(() => {
     if (!currentPly || retryMode || showBestPreview) return [];
@@ -785,6 +1034,24 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
     []
   );
 
+  const handleClearTagFilter = useCallback(() => setTagFilter(null), []);
+
+  const handleChartSelectPly = useCallback(
+    (idx: number) => {
+      setAutoPlay(false);
+      selectPly(idx, false);
+    },
+    [selectPly]
+  );
+
+  const handleMoveListSelectPly = useCallback(
+    (idx: number) => {
+      setAutoPlay(false);
+      selectPly(idx, true);
+    },
+    [selectPly]
+  );
+
   const darkSqStyle = useMemo(
     () => ({ backgroundColor: themePalette.dark }),
     [themePalette.dark]
@@ -794,27 +1061,41 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
     [themePalette.light]
   );
 
+  const handleBoardPieceDrop = useCallback(
+    ({
+      sourceSquare,
+      targetSquare,
+    }: {
+      sourceSquare: string;
+      targetSquare: string | null;
+    }) => (retryMode && targetSquare ? handleRetryDrop(sourceSquare, targetSquare) : false),
+    [handleRetryDrop, retryMode]
+  );
+
   const chessboardOptions = useMemo(
     () => ({
       position: displayedFen,
       boardOrientation: orientation,
-      animationDurationInMs: 110,
+      animationDurationInMs: 65,
       allowDragging: retryMode,
       arrows,
       squareStyles,
       darkSquareStyle: darkSqStyle,
       lightSquareStyle: lightSqStyle,
-      onPieceDrop: ({
-        sourceSquare,
-        targetSquare,
-      }: {
-        sourceSquare: string;
-        targetSquare: string | null;
-      }) => (retryMode && targetSquare ? handleRetryDrop(sourceSquare, targetSquare) : false),
+      onPieceDrop: handleBoardPieceDrop,
       onSquareClick: handleRetrySquareClick,
     }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [arrows, darkSqStyle, displayedFen, lightSqStyle, orientation, retryMode, squareStyles]
+    [
+      arrows,
+      darkSqStyle,
+      displayedFen,
+      handleBoardPieceDrop,
+      handleRetrySquareClick,
+      lightSqStyle,
+      orientation,
+      retryMode,
+      squareStyles,
+    ]
   );
 
   return (
@@ -1214,7 +1495,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                         </span>
                       </div>
 
-                      <div className="relative rounded-xl bg-[#2b2824] border border-stone-700/80 px-3.5 py-2.5 text-xs leading-relaxed text-stone-100">
+                      <div className="relative min-h-[44px] rounded-xl bg-[#2b2824] border border-stone-700/80 px-3.5 py-2.5 text-xs leading-relaxed text-stone-100">
                         {currentReviewMeta.coach_comment}
                       </div>
                     </div>
@@ -1329,151 +1610,25 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
               )}
 
               {/* Chess.com-style Monochrome Eval Advantage Chart */}
-              <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4">
-                <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
-                    {chartMetric === 'advantage'
-                      ? 'Evaluation Advantage Graph (Click to Jump)'
-                      : 'White Win Probability Timeline'}
-                  </h3>
-                  <div className="flex gap-1 bg-[#161512] p-0.5 rounded-lg border border-stone-800 text-[11px]">
-                    <button
-                      onClick={() => setChartMetric('advantage')}
-                      className={`px-2 py-0.5 rounded cursor-pointer ${
-                        chartMetric === 'advantage'
-                          ? 'bg-stone-200 text-stone-900 font-semibold'
-                          : 'text-stone-400'
-                      }`}
-                    >
-                      Eval (±10)
-                    </button>
-                    <button
-                      onClick={() => setChartMetric('win')}
-                      className={`px-2 py-0.5 rounded cursor-pointer ${
-                        chartMetric === 'win'
-                          ? 'bg-emerald-600 text-white font-semibold'
-                          : 'text-stone-400'
-                      }`}
-                    >
-                      Win %
-                    </button>
-                  </div>
-                </div>
-                <div className="h-44 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart
-                      data={chartData}
-                      onClick={(state) => {
-                        if (state && typeof state.activeTooltipIndex === 'number') {
-                          setAutoPlay(false);
-                          selectPly(state.activeTooltipIndex, false);
-                        }
-                      }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" stroke="#2e2b27" />
-                      <XAxis dataKey="ply" stroke="#78716c" tick={{ fontSize: 10 }} />
-                      <YAxis
-                        domain={chartMetric === 'advantage' ? [-10, 10] : [0, 100]}
-                        stroke="#78716c"
-                        tick={{ fontSize: 10 }}
-                      />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: '#1c1a17',
-                          borderColor: '#44403c',
-                          fontSize: '12px',
-                        }}
-                      />
-                      {chartMetric === 'advantage' ? (
-                        <ReferenceLine y={0} stroke="#57534e" />
-                      ) : (
-                        <ReferenceLine y={50} stroke="#57534e" />
-                      )}
-                      {currentPly && (
-                        <ReferenceLine x={currentPly.ply} stroke="#81b64c" strokeDasharray="2 2" />
-                      )}
-                      <Area
-                        type="monotone"
-                        isAnimationActive={false}
-                        dataKey={chartMetric === 'advantage' ? 'advantage' : 'whiteWinPct'}
-                        name={chartMetric === 'advantage' ? 'Eval (White +)' : 'White Win %'}
-                        stroke={chartMetric === 'advantage' ? '#e7e5e4' : '#10b981'}
-                        fill={chartMetric === 'advantage' ? '#f5f5f4' : '#10b981'}
-                        fillOpacity={chartMetric === 'advantage' ? 0.35 : 0.22}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
+              <ReviewEvalChart
+                chartData={chartData}
+                chartMetric={chartMetric}
+                currentPlyNumber={currentPly ? currentPly.ply : null}
+                onChangeMetric={setChartMetric}
+                onSelectPly={handleChartSelectPly}
+              />
 
               {/* Annotated Move List with Circular Review Icons */}
-              <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4">
-                <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
-                    Annotated Move List
-                  </h3>
-                  {tagFilter && (
-                    <button
-                      onClick={() => setTagFilter(null)}
-                      className="text-[11px] text-amber-300 hover:text-amber-200 cursor-pointer"
-                    >
-                      Clear filter ({tagFilter}) ×
-                    </button>
-                  )}
-                </div>
-                <div className="max-h-64 overflow-y-auto divide-y divide-stone-800/80 text-xs">
-                  {movePairs.map((pair) => {
-                    const wMeta = pair.white ? tagByPly.get(pair.white.ply) : undefined;
-                    const bMeta = pair.black ? tagByPly.get(pair.black.ply) : undefined;
-                    const wMatches = !tagFilter || wMeta?.tag === tagFilter;
-                    const bMatches = !tagFilter || bMeta?.tag === tagFilter;
-
-                    return (
-                      <div key={pair.moveNumber} className="grid grid-cols-12 items-center py-1 gap-1">
-                        <span className="col-span-2 text-stone-500 pl-1">{pair.moveNumber}.</span>
-                        {pair.white && (
-                          <button
-                            ref={pair.wIdx === selectedPlyIdx ? activeMoveBtnRef : undefined}
-                            onClick={() => {
-                              setAutoPlay(false);
-                              selectPly(pair.wIdx, true);
-                            }}
-                            className={`col-span-5 flex items-center justify-between px-2 py-1 rounded text-left cursor-pointer ${
-                              pair.wIdx === selectedPlyIdx
-                                ? 'bg-emerald-500/25 text-stone-100 ring-1 ring-emerald-500/40'
-                                : wMatches
-                                  ? 'hover:bg-stone-800/60 text-stone-200'
-                                  : 'opacity-35 hover:opacity-70 text-stone-400'
-                            }`}
-                          >
-                            <span className="font-semibold">{pair.white.san}</span>
-                            {wMeta && <ReviewTagIcon tag={wMeta.tag} size={16} />}
-                          </button>
-                        )}
-                        {pair.black && (
-                          <button
-                            ref={pair.bIdx === selectedPlyIdx ? activeMoveBtnRef : undefined}
-                            onClick={() => {
-                              setAutoPlay(false);
-                              selectPly(pair.bIdx, true);
-                            }}
-                            className={`col-span-5 flex items-center justify-between px-2 py-1 rounded text-left cursor-pointer ${
-                              pair.bIdx === selectedPlyIdx
-                                ? 'bg-emerald-500/25 text-stone-100 ring-1 ring-emerald-500/40'
-                                : bMatches
-                                  ? 'hover:bg-stone-800/60 text-stone-200'
-                                  : 'opacity-35 hover:opacity-70 text-stone-400'
-                            }`}
-                          >
-                            <span className="font-semibold">{pair.black.san}</span>
-                            {bMeta && <ReviewTagIcon tag={bMeta.tag} size={16} />}
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+              <AnnotatedMoveList
+                movePairs={movePairs}
+                tagByPly={tagByPly}
+                selectedPlyIdx={selectedPlyIdx}
+                tagFilter={tagFilter}
+                listContainerRef={moveListContainerRef}
+                activeMoveBtnRef={activeMoveBtnRef}
+                onClearTagFilter={handleClearTagFilter}
+                onSelectPly={handleMoveListSelectPly}
+              />
             </div>
           </div>
         </>

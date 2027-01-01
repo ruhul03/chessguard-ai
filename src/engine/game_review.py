@@ -157,6 +157,8 @@ def _is_sacrifice_brilliant(ply: dict[str, Any]) -> bool:
 
 
 def _format_cp_eval(cp_white: float) -> str:
+    if abs(cp_white) >= 9999.0:
+        return "#" if cp_white > 0 else "-#"
     if abs(cp_white) >= 9000.0:
         moves_to_mate = max(1, int(round((10000.0 - abs(cp_white)) / 100.0)))
         return f"M{moves_to_mate}" if cp_white > 0 else f"-M{moves_to_mate}"
