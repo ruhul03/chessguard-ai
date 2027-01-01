@@ -1,19 +1,30 @@
 import { useState } from 'react';
-import { BarChart3, Cpu, ShieldCheck } from 'lucide-react';
+import { Award, BarChart3, Cpu, ShieldCheck } from 'lucide-react';
 import { CheatingDetectorTab } from './components/CheatingDetectorTab';
+import { GameReviewTab } from './components/GameReviewTab';
 import { LiveBoardTab } from './components/LiveBoardTab';
 import { ModelComparisonTab } from './components/ModelComparisonTab';
 
-type TabKey = 'live' | 'detector' | 'benchmarks';
+type TabKey = 'live' | 'review' | 'detector' | 'benchmarks';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('live');
   const [sharedPgn, setSharedPgn] = useState<string | null>(null);
+  const [sharedReviewPgn, setSharedReviewPgn] = useState<{
+    pgn: string;
+    autoRun?: boolean;
+    nonce: number;
+  } | null>(null);
   const [sharedFen, setSharedFen] = useState<{ fen: string; nonce: number } | null>(null);
 
   const handleSendToDetector = (pgn: string) => {
     setSharedPgn(pgn);
     setActiveTab('detector');
+  };
+
+  const handleSendToReview = (pgn: string, autoRun = true) => {
+    setSharedReviewPgn({ pgn, autoRun, nonce: Date.now() });
+    setActiveTab('review');
   };
 
   const handleOpenInLiveBoard = (fen: string) => {
@@ -35,12 +46,12 @@ export function App() {
                 ChessGuard AI
               </h1>
               <p className="text-[11px] text-stone-400">
-                Engine Cheating Detection & Real-Time Win/Loss Analysis
+                Engine Cheating Detection, Game Review & Real-Time Win/Loss Analysis
               </p>
             </div>
           </div>
 
-          <nav className="flex items-center gap-1.5 bg-[#141310] p-1 rounded-xl border border-stone-800">
+          <nav className="flex flex-wrap items-center gap-1.5 bg-[#141310] p-1 rounded-xl border border-stone-800">
             <button
               onClick={() => setActiveTab('live')}
               className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
@@ -50,6 +61,16 @@ export function App() {
               }`}
             >
               <Cpu className="w-3.5 h-3.5" /> Live Board & Suggestions
+            </button>
+            <button
+              onClick={() => setActiveTab('review')}
+              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                activeTab === 'review'
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'text-stone-400 hover:text-stone-200'
+              }`}
+            >
+              <Award className="w-3.5 h-3.5" /> Game Review
             </button>
             <button
               onClick={() => setActiveTab('detector')}
@@ -78,12 +99,24 @@ export function App() {
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
         {activeTab === 'live' && (
-          <LiveBoardTab onSendToDetector={handleSendToDetector} externalFen={sharedFen} />
+          <LiveBoardTab
+            onSendToDetector={handleSendToDetector}
+            onSendToReview={(pgn) => handleSendToReview(pgn, true)}
+            externalFen={sharedFen}
+          />
+        )}
+        {activeTab === 'review' && (
+          <GameReviewTab
+            externalPgn={sharedReviewPgn}
+            onSendToDetector={handleSendToDetector}
+            onOpenInLiveBoard={handleOpenInLiveBoard}
+          />
         )}
         {activeTab === 'detector' && (
           <CheatingDetectorTab
             externalPgn={sharedPgn}
             onOpenInLiveBoard={handleOpenInLiveBoard}
+            onOpenInReview={(pgn) => handleSendToReview(pgn, true)}
           />
         )}
         {activeTab === 'benchmarks' && <ModelComparisonTab />}

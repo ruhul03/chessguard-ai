@@ -81,6 +81,34 @@ def test_api_endpoints_and_websocket() -> None:
     assert "accuracy_pct" in body["white_report"]["quality_summary"]
     assert "Best" in body["white_report"]["quality_summary"]["counts"]
     assert len(body["white_report"]["verdict"]["local_shap"]) >= 1
+    assert "game_review" in body
+    assert len(body["plies"][0]["top_lines"][0]["pv_san"]) >= 1
+
+    review_res = client.post(
+        "/api/review-game",
+        json={"pgn": OPERA_GAME_PGN, "time_per_ply": 0.03},
+    )
+    assert review_res.status_code == 200
+    review_body = review_res.json()
+    assert review_body["total_plies"] == 33
+    gr = review_body["game_review"]
+    assert len(gr["ply_reviews"]) == 33
+    assert gr["white"]["accuracy_pct"] > gr["black"]["accuracy_pct"]
+    assert gr["white"]["estimated_rating"] > gr["black"]["estimated_rating"]
+    assert "Brilliant" in gr["white"]["counts"] and "Miss" in gr["white"]["counts"]
+    assert len(gr["key_moments"]) >= 1
+
+    with client.websocket_connect("/ws/review-game") as ws_rev:
+        ws_rev.send_json({"pgn": OPERA_GAME_PGN, "time_per_ply": 0.02})
+        rev_events = []
+        while True:
+            ev = ws_rev.receive_json()
+            rev_events.append(ev)
+            if ev.get("type") in ("complete", "error"):
+                break
+        assert any(e.get("type") == "progress" for e in rev_events)
+        assert rev_events[-1]["type"] == "complete"
+        assert "game_review" in rev_events[-1]["result"]
 
     batch_res = client.post(
         "/api/analyze-batch-pgn",

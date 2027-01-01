@@ -320,6 +320,14 @@ class StockfishAnalyzer:
                     continue
                 mv_uci = pv[0].uci()
                 mv_san = board.san(pv[0])
+                pv_san: list[str] = []
+                temp_board = board.copy()
+                for pv_mv in pv[:6]:
+                    if pv_mv in temp_board.legal_moves:
+                        pv_san.append(temp_board.san(pv_mv))
+                        temp_board.push(pv_mv)
+                    else:
+                        break
                 cp_mover = score_to_cp(info["score"], mover)
                 cp_white = score_to_cp(info["score"], chess.WHITE)
                 w_pct, d_pct, l_pct = extract_wdl(info, chess.WHITE)
@@ -334,6 +342,7 @@ class StockfishAnalyzer:
                         "win_pct_white": w_pct,
                         "draw_pct": d_pct,
                         "loss_pct_white": l_pct,
+                        "pv_san": pv_san,
                     }
                 )
 

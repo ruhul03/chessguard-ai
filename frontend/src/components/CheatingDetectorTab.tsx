@@ -4,6 +4,7 @@ import { Chessboard } from 'react-chessboard';
 import type { Arrow } from 'react-chessboard';
 import {
   AlertTriangle,
+  Award,
   CheckCircle2,
   ChevronFirst,
   ChevronLast,
@@ -276,7 +277,8 @@ interface CachedAnalysisEntry {
 export const CheatingDetectorTab: React.FC<{
   externalPgn?: string | null;
   onOpenInLiveBoard?: (fen: string) => void;
-}> = ({ externalPgn, onOpenInLiveBoard }) => {
+  onOpenInReview?: (pgn: string) => void;
+}> = ({ externalPgn, onOpenInLiveBoard, onOpenInReview }) => {
   const [auditMode, setAuditMode] = useState<'single' | 'batch'>('single');
   const [pgnText, setPgnText] = useState<string>('');
   const [targetPlayer, setTargetPlayer] = useState<string>('');
@@ -505,7 +507,18 @@ export const CheatingDetectorTab: React.FC<{
           const next = Math.min(result.plies.length - 1, i + 1);
           if (next !== i) {
             const p = result.plies[next];
-            playChessSound(p.san.includes('x') ? 'capture' : p.san.includes('+') ? 'check' : 'move', muted);
+            const kind = p.san.includes('#')
+              ? 'gameover'
+              : p.san.includes('+')
+                ? 'check'
+                : p.san.includes('=')
+                  ? 'promote'
+                  : p.san.startsWith('O-O')
+                    ? 'castle'
+                    : p.san.includes('x')
+                      ? 'capture'
+                      : 'move';
+            playChessSound(kind, muted);
           }
           return next;
         });
@@ -920,12 +933,22 @@ export const CheatingDetectorTab: React.FC<{
                 {result.total_plies} plies
               </span>
             </div>
-            <button
-              onClick={exportJsonReport}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-200 font-medium cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" /> Export JSON Report
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenInReview && pgnText.trim() && (
+                <button
+                  onClick={() => onOpenInReview(pgnText)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 font-medium cursor-pointer"
+                >
+                  <Award className="w-3.5 h-3.5" /> Open in Game Review
+                </button>
+              )}
+              <button
+                onClick={exportJsonReport}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-200 font-medium cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> Export JSON Report
+              </button>
+            </div>
           </div>
 
           {/* White & Black ML Verdicts */}

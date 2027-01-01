@@ -144,12 +144,72 @@ export interface BatchAuditResponse {
   games: BatchAuditGameRow[];
 }
 
+export type ReviewTag =
+  | 'Brilliant'
+  | 'Great'
+  | 'Best'
+  | 'Excellent'
+  | 'Good'
+  | 'Book'
+  | 'Inaccuracy'
+  | 'Mistake'
+  | 'Miss'
+  | 'Blunder';
+
+export interface PlyReviewMeta {
+  ply: number;
+  tag: ReviewTag;
+  coach_comment: string;
+}
+
+export interface SideReviewSummary {
+  accuracy_pct: number;
+  acpl: number;
+  estimated_rating: number;
+  counts: Record<ReviewTag, number>;
+  phases: {
+    opening: number | null;
+    middlegame: number | null;
+    endgame: number | null;
+  };
+}
+
+export interface ReviewKeyMoment {
+  ply_idx: number;
+  ply: number;
+  color: 'white' | 'black';
+  move: string;
+  tag: ReviewTag;
+  win_prob_loss: number;
+  comment: string;
+}
+
+export interface GameReviewPayload {
+  opening: {
+    eco: string;
+    name: string;
+    book_plies: number;
+  };
+  ply_reviews: PlyReviewMeta[];
+  white: SideReviewSummary;
+  black: SideReviewSummary;
+  key_moments: ReviewKeyMoment[];
+}
+
+export interface GameReviewResponse {
+  headers: Record<string, string>;
+  total_plies: number;
+  plies: PlyAnalysis[];
+  game_review: GameReviewPayload;
+}
+
 export interface AnalyzePGNResponse {
   headers: Record<string, string>;
   total_plies: number;
   plies: PlyAnalysis[];
   white_report: PlayerReport;
   black_report: PlayerReport;
+  game_review?: GameReviewPayload;
 }
 
 export interface ModelMetricRow {

@@ -1,9 +1,10 @@
 import { Chess } from 'chess.js';
 import type { Square } from 'chess.js';
 
-export type SoundKind = 'move' | 'capture' | 'check' | 'castle' | 'gameover';
+export type SoundKind = 'move' | 'capture' | 'check' | 'castle' | 'promote' | 'gameover';
 
 let audioCtx: AudioContext | null = null;
+const cachedSoundBuffers = new Map<string, AudioBuffer>();
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -20,59 +21,252 @@ function getAudioContext(): AudioContext | null {
   return audioCtx;
 }
 
+/** Deterministic fast PRNG so wood transients sound crisp and repeatable without allocations. */
+function makeRng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return (s / 4294967296) * 2 - 1;
+  };
+}
+
+/** Add a physical damped wooden impact (modal resonators + shaped contact transient) into `out`. */
+function mixWoodImpact(
+  out: Float32Array,
+  sr: number,
+  offsetSec: number,
+  opts: {
+    modes: Array<[number, number, number]>; // [freqHz, amplitude, decayMs]
+    clickAmp: number;
+    clickDecayMs: number;
+    lowpassHz: number;
+    gain?: number;
+    seed?: number;
+  }
+): void {
+  const startSample = Math.max(0, Math.floor(offsetSec * sr));
+  const rng = makeRng(opts.seed ?? 1337);
+  const overallGain = opts.gain ?? 1.0;
+
+  // One-pole lowpass coefficient for natural wooden rolloff
+  const rc = 1 / (2 * Math.PI * opts.lowpassHz);
+  const dt = 1 / sr;
+  const alpha = dt / (rc + dt);
+  let lpPrev = 0;
+
+  // High-pass previous sample for crisp initial wood slap
+  let hpPrevIn = 0;
+  let hpPrevOut = 0;
+
+  const clickTau = opts.clickDecayMs / 1000;
+
+  for (let i = startSample; i < out.length; i++) {
+    const t = (i - startSample) * dt;
+    if (t > 0.14) break;
+
+    const attack = 1 - Math.exp(-t / 0.0006);
+
+    // Fixed-frequency damped wood cavity modes (no synthetic pitch-sweep "boop")
+    let modal = 0;
+    for (let m = 0; m < opts.modes.length; m++) {
+      const [freq, amp, decayMs] = opts.modes[m];
+      modal += amp * Math.sin(2 * Math.PI * freq * t) * Math.exp(-t / (decayMs / 1000));
+    }
+
+    // Contact slap transient
+    const white = rng();
+    const hp = 0.72 * (hpPrevOut + white - hpPrevIn);
+    hpPrevIn = white;
+    hpPrevOut = hp;
+    const click = opts.clickAmp * hp * Math.exp(-t / clickTau);
+
+    const raw = attack * (modal + click);
+    lpPrev = lpPrev + alpha * (raw - lpPrev);
+    out[i] += lpPrev * overallGain;
+  }
+}
+
+/** Add a short damped tonal chime / alert partial into `out`. */
+function mixPluckedNote(
+  out: Float32Array,
+  sr: number,
+  offsetSec: number,
+  freqHz: number,
+  amp: number,
+  decayMs: number,
+  harmonic2Amp = 0.18
+): void {
+  const startSample = Math.max(0, Math.floor(offsetSec * sr));
+  const dt = 1 / sr;
+  const tau = decayMs / 1000;
+  for (let i = startSample; i < out.length; i++) {
+    const t = (i - startSample) * dt;
+    if (t > tau * 6) break;
+    const env = (1 - Math.exp(-t / 0.004)) * Math.exp(-t / tau);
+    const sig =
+      Math.sin(2 * Math.PI * freqHz * t) +
+      harmonic2Amp * Math.sin(4 * Math.PI * freqHz * t) * Math.exp(-t / (tau * 0.45));
+    out[i] += sig * amp * env;
+  }
+}
+
+function buildSoundBuffer(ctx: AudioContext, kind: SoundKind): AudioBuffer {
+  const sr = ctx.sampleRate;
+  const durations: Record<SoundKind, number> = {
+    move: 0.08,
+    capture: 0.11,
+    castle: 0.16,
+    check: 0.2,
+    promote: 0.28,
+    gameover: 0.44,
+  };
+  const len = Math.ceil(sr * durations[kind]);
+  const samples = new Float32Array(len);
+
+  if (kind === 'move') {
+    mixWoodImpact(samples, sr, 0, {
+      modes: [
+        [162, 0.44, 15],
+        [338, 0.29, 9.5],
+        [615, 0.16, 5.5],
+        [1140, 0.09, 3.0],
+      ],
+      clickAmp: 0.48,
+      clickDecayMs: 3.0,
+      lowpassHz: 2700,
+      gain: 0.72,
+      seed: 101,
+    });
+  } else if (kind === 'capture') {
+    // Crisp initial piece snap followed 12ms later by heavy wooden board landing
+    mixWoodImpact(samples, sr, 0, {
+      modes: [
+        [440, 0.26, 7],
+        [980, 0.22, 4.5],
+        [1720, 0.14, 3.0],
+      ],
+      clickAmp: 0.65,
+      clickDecayMs: 3.2,
+      lowpassHz: 4400,
+      gain: 0.52,
+      seed: 202,
+    });
+    mixWoodImpact(samples, sr, 0.013, {
+      modes: [
+        [140, 0.56, 20],
+        [295, 0.34, 12],
+        [590, 0.2, 7],
+        [1240, 0.12, 4],
+      ],
+      clickAmp: 0.68,
+      clickDecayMs: 5.0,
+      lowpassHz: 3900,
+      gain: 0.78,
+      seed: 203,
+    });
+  } else if (kind === 'castle') {
+    // Rapid rolling double-tock (King lands, then Rook lands 64ms later)
+    mixWoodImpact(samples, sr, 0, {
+      modes: [
+        [160, 0.42, 14],
+        [332, 0.27, 9],
+        [605, 0.15, 5.5],
+      ],
+      clickAmp: 0.46,
+      clickDecayMs: 3.0,
+      lowpassHz: 2650,
+      gain: 0.68,
+      seed: 301,
+    });
+    mixWoodImpact(samples, sr, 0.064, {
+      modes: [
+        [176, 0.4, 14],
+        [365, 0.26, 9],
+        [660, 0.15, 5.5],
+      ],
+      clickAmp: 0.44,
+      clickDecayMs: 2.9,
+      lowpassHz: 2850,
+      gain: 0.64,
+      seed: 302,
+    });
+  } else if (kind === 'check') {
+    // Standard wooden placement accented by a crisp short alert chime
+    mixWoodImpact(samples, sr, 0, {
+      modes: [
+        [168, 0.4, 14],
+        [350, 0.26, 9],
+        [640, 0.16, 5.5],
+      ],
+      clickAmp: 0.5,
+      clickDecayMs: 3.2,
+      lowpassHz: 3100,
+      gain: 0.66,
+      seed: 401,
+    });
+    mixPluckedNote(samples, sr, 0.004, 880, 0.19, 44, 0.24);
+    mixPluckedNote(samples, sr, 0.006, 1318.5, 0.11, 34, 0.12);
+  } else if (kind === 'promote') {
+    mixWoodImpact(samples, sr, 0, {
+      modes: [
+        [172, 0.36, 13],
+        [360, 0.24, 8.5],
+      ],
+      clickAmp: 0.4,
+      clickDecayMs: 3.0,
+      lowpassHz: 2900,
+      gain: 0.55,
+      seed: 501,
+    });
+    mixPluckedNote(samples, sr, 0.008, 523.25, 0.16, 65, 0.2);
+    mixPluckedNote(samples, sr, 0.06, 659.25, 0.16, 70, 0.2);
+    mixPluckedNote(samples, sr, 0.115, 783.99, 0.19, 95, 0.22);
+  } else {
+    mixWoodImpact(samples, sr, 0, {
+      modes: [
+        [152, 0.38, 16],
+        [318, 0.24, 10],
+      ],
+      clickAmp: 0.36,
+      clickDecayMs: 3.2,
+      lowpassHz: 2500,
+      gain: 0.55,
+      seed: 601,
+    });
+    mixPluckedNote(samples, sr, 0.02, 440, 0.12, 130, 0.15);
+    mixPluckedNote(samples, sr, 0.075, 554.37, 0.12, 140, 0.15);
+    mixPluckedNote(samples, sr, 0.135, 659.25, 0.14, 160, 0.15);
+  }
+
+  // Soft limiter to keep acoustic transients clean with zero digital clipping
+  const buffer = ctx.createBuffer(1, len, sr);
+  const channel = buffer.getChannelData(0);
+  for (let i = 0; i < len; i++) {
+    channel[i] = Math.tanh(samples[i] * 1.15);
+  }
+  return buffer;
+}
+
+/** Play physical-modeled Chess.com-style wooden board & alert sounds via cached AudioBuffers. */
 export function playChessSound(kind: SoundKind, muted = false): void {
   if (muted) return;
   const ctx = getAudioContext();
   if (!ctx) return;
 
-  const now = ctx.currentTime;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-
-  if (kind === 'capture') {
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(320, now);
-    osc.frequency.exponentialRampToValueAtTime(110, now + 0.09);
-    gain.gain.setValueAtTime(0.18, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
-    osc.start(now);
-    osc.stop(now + 0.1);
-  } else if (kind === 'check') {
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(520, now);
-    osc.frequency.exponentialRampToValueAtTime(660, now + 0.12);
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-    osc.start(now);
-    osc.stop(now + 0.14);
-  } else if (kind === 'gameover') {
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(440, now);
-    osc.frequency.setValueAtTime(554, now + 0.09);
-    osc.frequency.setValueAtTime(659, now + 0.18);
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
-    osc.start(now);
-    osc.stop(now + 0.35);
-  } else if (kind === 'castle') {
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(240, now);
-    osc.frequency.setValueAtTime(300, now + 0.05);
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
-    osc.start(now);
-    osc.stop(now + 0.12);
-  } else {
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(220, now);
-    osc.frequency.exponentialRampToValueAtTime(140, now + 0.06);
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
-    osc.start(now);
-    osc.stop(now + 0.07);
+  const cacheKey = `${kind}_${ctx.sampleRate}`;
+  let buf = cachedSoundBuffers.get(cacheKey);
+  if (!buf) {
+    buf = buildSoundBuffer(ctx, kind);
+    cachedSoundBuffers.set(cacheKey, buf);
   }
+
+  const src = ctx.createBufferSource();
+  const gain = ctx.createGain();
+  gain.gain.value = 0.9;
+  src.buffer = buf;
+  src.connect(gain);
+  gain.connect(ctx.destination);
+  src.start(ctx.currentTime);
 }
 
 export interface MaterialSummary {
@@ -170,6 +364,84 @@ export const QUALITY_BADGE_STYLES: Record<MoveQuality, string> = {
   Inaccuracy: 'bg-yellow-500/20 text-yellow-300 border-yellow-500/40',
   Mistake: 'bg-orange-500/20 text-orange-300 border-orange-500/40',
   Blunder: 'bg-red-500/20 text-red-300 border-red-500/40',
+};
+
+export type ReviewBadgeKey =
+  | 'Brilliant'
+  | 'Great'
+  | 'Best'
+  | 'Excellent'
+  | 'Good'
+  | 'Book'
+  | 'Inaccuracy'
+  | 'Mistake'
+  | 'Miss'
+  | 'Blunder';
+
+export const REVIEW_TAG_META: Record<
+  ReviewBadgeKey,
+  { symbol: string; badgeClass: string; textClass: string; dotColor: string }
+> = {
+  Brilliant: {
+    symbol: '!!',
+    badgeClass: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/50',
+    textClass: 'text-cyan-300',
+    dotColor: '#22d3ee',
+  },
+  Great: {
+    symbol: '!',
+    badgeClass: 'bg-sky-500/20 text-sky-300 border-sky-400/50',
+    textClass: 'text-sky-300',
+    dotColor: '#38bdf8',
+  },
+  Best: {
+    symbol: '★',
+    badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+    textClass: 'text-emerald-300',
+    dotColor: '#10b981',
+  },
+  Excellent: {
+    symbol: '✓',
+    badgeClass: 'bg-green-500/20 text-green-300 border-green-500/40',
+    textClass: 'text-green-300',
+    dotColor: '#4ade80',
+  },
+  Good: {
+    symbol: '•',
+    badgeClass: 'bg-lime-500/15 text-lime-300 border-lime-500/35',
+    textClass: 'text-lime-300',
+    dotColor: '#a3e635',
+  },
+  Book: {
+    symbol: '📖',
+    badgeClass: 'bg-amber-700/25 text-amber-200 border-amber-600/45',
+    textClass: 'text-amber-200',
+    dotColor: '#d97706',
+  },
+  Inaccuracy: {
+    symbol: '?!',
+    badgeClass: 'bg-yellow-500/20 text-yellow-300 border-yellow-500/40',
+    textClass: 'text-yellow-300',
+    dotColor: '#eab308',
+  },
+  Mistake: {
+    symbol: '?',
+    badgeClass: 'bg-orange-500/20 text-orange-300 border-orange-500/40',
+    textClass: 'text-orange-300',
+    dotColor: '#f97316',
+  },
+  Miss: {
+    symbol: '×',
+    badgeClass: 'bg-rose-500/20 text-rose-300 border-rose-400/50',
+    textClass: 'text-rose-300',
+    dotColor: '#fb7185',
+  },
+  Blunder: {
+    symbol: '??',
+    badgeClass: 'bg-red-500/20 text-red-300 border-red-500/50',
+    textClass: 'text-red-300',
+    dotColor: '#ef4444',
+  },
 };
 
 export type BoardThemeKey = 'green' | 'wood' | 'slate';

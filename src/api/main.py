@@ -27,6 +27,7 @@ from src.config import (
     REPORTS_DIR,
     find_stockfish_binary,
 )
+from src.engine.game_review import build_game_review
 from src.engine.stockfish_analyzer import StockfishAnalyzer
 from src.features.extractor import extract_player_features
 from src.models.predict import CheatingModelSuite
@@ -261,6 +262,30 @@ def _run_pgn_analysis(
         "plies": analysis["plies"],
         "white_report": reports.get("white"),
         "black_report": reports.get("black"),
+        "game_review": build_game_review(analysis),
+    }
+
+
+def _run_game_review(
+    pgn: str,
+    time_per_ply: float,
+    on_progress: Callable[[int, int, str], None] | None = None,
+) -> dict[str, Any]:
+    """Run Stockfish ply evaluation and produce a Chess.com-style Game Review payload."""
+    with StockfishAnalyzer(threads=2, hash_mb=64) as analyzer:
+        analysis = analyzer.analyze_pgn(
+            pgn_text=pgn,
+            time_per_ply=time_per_ply,
+            multipv=3,
+            max_plies=220,
+            on_progress=on_progress,
+        )
+
+    return {
+        "headers": analysis["headers"],
+        "total_plies": analysis["total_plies"],
+        "plies": analysis["plies"],
+        "game_review": build_game_review(analysis),
     }
 
 
@@ -427,6 +452,17 @@ def _play_bot_move_sync(fen: str, elo: int, time_limit: float) -> dict[str, Any]
         }
 
 
+@app.post("/api/review-game")
+async def review_game(req: AnalyzePGNRequest) -> dict[str, Any]:
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(
+            engine_executor, _run_game_review, req.pgn, req.time_per_ply
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/play-bot-move")
 async def play_bot_move(req: BotMoveRequest) -> dict[str, Any]:
     try:
@@ -440,9 +476,11 @@ async def play_bot_move(req: BotMoveRequest) -> dict[str, Any]:
     )
 
 
-@app.websocket("/ws/analyze-pgn")
-async def ws_analyze_pgn(websocket: WebSocket) -> None:
-    """Analyze a PGN while streaming ply-by-ply progress over WebSocket."""
+async def _handle_pgn_websocket(
+    websocket: WebSocket,
+    worker_fn: Callable[[str, float, Callable[[int, int, str], None]], dict[str, Any]],
+) -> None:
+    """Shared WebSocket handler streaming ply-by-ply progress for PGN analysis or Game Review."""
     await websocket.accept()
     try:
         req = await websocket.receive_json()
@@ -463,7 +501,7 @@ async def ws_analyze_pgn(websocket: WebSocket) -> None:
             )
 
         result = await loop.run_in_executor(
-            engine_executor, _run_pgn_analysis, pgn, time_per_ply, progress_cb
+            engine_executor, worker_fn, pgn, time_per_ply, progress_cb
         )
         await websocket.send_json({"type": "complete", "result": result})
     except WebSocketDisconnect:
@@ -478,6 +516,18 @@ async def ws_analyze_pgn(websocket: WebSocket) -> None:
             await websocket.send_json({"type": "error", "detail": f"Analysis error: {exc}"})
         except Exception:
             pass
+
+
+@app.websocket("/ws/analyze-pgn")
+async def ws_analyze_pgn(websocket: WebSocket) -> None:
+    """Analyze a PGN while streaming ply-by-ply cheating forensics + review over WebSocket."""
+    await _handle_pgn_websocket(websocket, _run_pgn_analysis)
+
+
+@app.websocket("/ws/review-game")
+async def ws_review_game(websocket: WebSocket) -> None:
+    """Stream ply-by-ply Chess.com-style Game Review analysis over WebSocket."""
+    await _handle_pgn_websocket(websocket, _run_game_review)
 
 
 @app.websocket("/ws/live-analysis")

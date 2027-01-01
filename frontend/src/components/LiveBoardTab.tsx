@@ -4,6 +4,7 @@ import type { Square } from 'chess.js';
 import { Chessboard } from 'react-chessboard';
 import type { Arrow } from 'react-chessboard';
 import {
+  Award,
   BookOpen,
   Bot,
   Camera,
@@ -92,6 +93,7 @@ interface QueuedPremove {
 
 interface LiveBoardTabProps {
   onSendToDetector?: (pgn: string) => void;
+  onSendToReview?: (pgn: string) => void;
   externalFen?: { fen: string; nonce: number } | null;
 }
 
@@ -111,6 +113,7 @@ const LIVE_SESSION_KEY = 'chessguard_live_session_v1';
 
 export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
   onSendToDetector,
+  onSendToReview,
   externalFen,
 }) => {
   const [savedSession] = useState<{
@@ -452,6 +455,8 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
         playChessSound('gameover', muted);
       } else if (baseChess.inCheck()) {
         playChessSound('check', muted);
+      } else if (mv.promotion) {
+        playChessSound('promote', muted);
       } else if (mv.flags.includes('k') || mv.flags.includes('q')) {
         playChessSound('castle', muted);
       } else if (mv.captured) {
@@ -597,6 +602,8 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
         if (mv) {
           if (next.isGameOver()) playChessSound('gameover', muted);
           else if (next.inCheck()) playChessSound('check', muted);
+          else if (mv.promotion) playChessSound('promote', muted);
+          else if (mv.flags.includes('k') || mv.flags.includes('q')) playChessSound('castle', muted);
           else if (mv.captured) playChessSound('capture', muted);
           else playChessSound('move', muted);
 
@@ -1110,9 +1117,19 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
         {(repetitionCount >= 2 || halfMoveClock >= 20 || isGameEnded || premove) && (
           <div className="mt-3 w-full max-w-[540px] flex flex-wrap items-center justify-center gap-2 text-xs">
             {isGameEnded && (
-              <span className="px-3 py-1 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-200 font-semibold">
-                {gameStatus}
-              </span>
+              <>
+                <span className="px-3 py-1 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-200 font-semibold">
+                  {gameStatus}
+                </span>
+                {onSendToReview && history.length > 0 && (
+                  <button
+                    onClick={() => onSendToReview(fullPgnText)}
+                    className="flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer shadow"
+                  >
+                    <Award className="w-3.5 h-3.5" /> Game Review
+                  </button>
+                )}
+              </>
             )}
             {premove && (
               <span className="px-3 py-1 rounded-full bg-sky-500/15 border border-sky-500/40 text-sky-300">
@@ -1663,14 +1680,24 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
                   />
                 </label>
               </div>
-              {onSendToDetector && history.length > 0 && (
-                <button
-                  onClick={() => onSendToDetector(fullPgnText)}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-[11px] font-medium text-emerald-300 cursor-pointer"
-                >
-                  <ShieldCheck className="w-3 h-3" /> Check Cheating
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {onSendToReview && history.length > 0 && (
+                  <button
+                    onClick={() => onSendToReview(fullPgnText)}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-[11px] font-medium text-sky-300 cursor-pointer"
+                  >
+                    <Award className="w-3 h-3" /> Game Review
+                  </button>
+                )}
+                {onSendToDetector && history.length > 0 && (
+                  <button
+                    onClick={() => onSendToDetector(fullPgnText)}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-[11px] font-medium text-emerald-300 cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3 h-3" /> Check Cheating
+                  </button>
+                )}
+              </div>
             </div>
 
             {showPgnLoader && (
