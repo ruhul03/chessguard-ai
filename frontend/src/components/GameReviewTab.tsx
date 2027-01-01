@@ -17,6 +17,7 @@ import {
   FileUp,
   FlipVertical,
   Gauge,
+  GraduationCap,
   Link2,
   Pause,
   Play,
@@ -38,6 +39,7 @@ import {
   YAxis,
 } from 'recharts';
 import { EvalBar, formatEvalLabel } from './EvalBar';
+import { REVIEW_ICON_COLORS, ReviewTagIcon } from './ReviewTagIcon';
 import type {
   GameReviewResponse,
   PlyAnalysis,
@@ -49,7 +51,7 @@ import {
   computeMaterialAndCaptures,
   findCheckedKingSquare,
   playChessSound,
-  REVIEW_TAG_META,
+  preloadChessSounds,
 } from '../utils/chessHelpers';
 import type { BoardThemeKey, SoundKind } from '../utils/chessHelpers';
 
@@ -122,93 +124,126 @@ function soundForSan(san: string): SoundKind {
   return 'move';
 }
 
-const ReviewSummaryCard: React.FC<{
-  side: 'White' | 'Black';
-  playerName: string;
-  elo?: string;
-  summary: SideReviewSummary;
+const ChessComComparisonCard: React.FC<{
+  whiteName: string;
+  blackName: string;
+  whiteElo?: string;
+  blackElo?: string;
+  white: SideReviewSummary;
+  black: SideReviewSummary;
   activeTagFilter: ReviewTag | null;
   onToggleTagFilter: (tag: ReviewTag) => void;
-}> = ({ side, playerName, elo, summary, activeTagFilter, onToggleTagFilter }) => {
+}> = ({
+  whiteName,
+  blackName,
+  whiteElo,
+  blackElo,
+  white,
+  black,
+  activeTagFilter,
+  onToggleTagFilter,
+}) => {
   return (
-    <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 shadow-lg space-y-3">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-stone-400">
-            <span
-              className={`w-2.5 h-2.5 rounded-sm border shrink-0 ${
-                side === 'White' ? 'bg-stone-100 border-stone-300' : 'bg-stone-950 border-stone-600'
-              }`}
-            />
-            <span>
-              {side} {elo ? `• Elo ${elo}` : ''}
-            </span>
+    <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 sm:p-5 shadow-lg space-y-4">
+      {/* Top Accuracy & Game Rating Header (White vs Black) */}
+      <div className="grid grid-cols-11 items-center gap-2 text-center">
+        <div className="col-span-4 space-y-1.5">
+          <div className="text-xs font-bold text-stone-100 truncate">
+            {whiteName} {whiteElo ? <span className="text-stone-400">({whiteElo})</span> : null}
           </div>
-          <h4 className="text-base font-bold text-stone-100 truncate mt-0.5">{playerName}</h4>
+          <div className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-lg bg-stone-100 text-stone-900 font-extrabold text-lg shadow">
+            {white.accuracy_pct.toFixed(1)}%
+          </div>
+          <div className="text-[11px] text-amber-300 font-semibold">
+            Game Rating: {white.estimated_rating}
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="text-right px-2.5 py-1 rounded-lg bg-[#161512] border border-stone-800">
-            <div className="text-[10px] text-stone-400">Accuracy</div>
-            <div className="text-lg font-extrabold text-emerald-300 leading-tight">
-              {summary.accuracy_pct.toFixed(1)}%
-            </div>
+        <div className="col-span-3 flex flex-col items-center justify-center text-[11px] text-stone-400 font-semibold uppercase tracking-wider">
+          <span>Accuracy</span>
+          <span className="text-[10px] text-stone-500 mt-1">White vs Black</span>
+        </div>
+
+        <div className="col-span-4 space-y-1.5">
+          <div className="text-xs font-bold text-stone-100 truncate">
+            {blackName} {blackElo ? <span className="text-stone-400">({blackElo})</span> : null}
           </div>
-          <div className="text-right px-2.5 py-1 rounded-lg bg-[#161512] border border-stone-800">
-            <div className="text-[10px] text-stone-400">Game Rating</div>
-            <div className="text-lg font-extrabold text-amber-300 leading-tight">
-              {summary.estimated_rating}
-            </div>
+          <div className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-lg bg-stone-900 border border-stone-700 text-stone-100 font-extrabold text-lg shadow">
+            {black.accuracy_pct.toFixed(1)}%
+          </div>
+          <div className="text-[11px] text-amber-300 font-semibold">
+            Game Rating: {black.estimated_rating}
           </div>
         </div>
       </div>
 
-      {/* Phase Performance */}
-      <div className="grid grid-cols-3 gap-2 text-center text-[11px]">
-        {(
-          [
-            ['Opening', summary.phases.opening],
-            ['Middlegame', summary.phases.middlegame],
-            ['Endgame', summary.phases.endgame],
-          ] as const
-        ).map(([phaseName, val]) => (
-          <div key={phaseName} className="rounded-lg bg-[#181714] border border-stone-800 px-2 py-1.5">
-            <div className="text-[10px] text-stone-400">{phaseName}</div>
-            <div className="font-bold text-stone-100">
-              {val !== null && val !== undefined ? `${val.toFixed(1)}%` : '—'}
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* 10-Tier Classification Counts */}
-      <div className="grid grid-cols-5 gap-1.5 text-[11px]">
+      {/* Unified Chess.com Classification Breakdown Matrix */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1 pt-2 border-t border-stone-800">
         {DISPLAY_TAGS.map((tag) => {
-          const meta = REVIEW_TAG_META[tag];
-          const count = summary.counts[tag] ?? 0;
+          const wCount = white.counts[tag] ?? 0;
+          const bCount = black.counts[tag] ?? 0;
+          const total = wCount + bCount;
           const isSelected = activeTagFilter === tag;
+          const color = REVIEW_ICON_COLORS[tag].bg;
+
           return (
             <button
               key={tag}
-              onClick={() => count > 0 && onToggleTagFilter(tag)}
-              disabled={count === 0}
-              title={count > 0 ? `Highlight ${tag} moves` : undefined}
-              className={`flex items-center justify-between px-2 py-1 rounded-md border text-left transition ${
-                count === 0
-                  ? 'border-stone-800/60 bg-[#181714]/50 text-stone-600 cursor-default'
+              onClick={() => total > 0 && onToggleTagFilter(tag)}
+              disabled={total === 0}
+              className={`grid grid-cols-12 items-center px-2.5 py-1.5 rounded-lg text-xs transition ${
+                total === 0
+                  ? 'opacity-45 cursor-default'
                   : isSelected
-                    ? `${meta.badgeClass} ring-1 ring-white/40 cursor-pointer`
-                    : 'border-stone-800 bg-[#181714] hover:bg-stone-800/70 text-stone-200 cursor-pointer'
+                    ? 'bg-stone-800 ring-1 ring-white/40 cursor-pointer'
+                    : 'hover:bg-stone-800/60 cursor-pointer'
               }`}
             >
-              <span className={`font-bold ${count > 0 ? meta.textClass : 'text-stone-600'}`}>
-                {meta.symbol}
+              <span
+                className="col-span-3 font-bold text-center"
+                style={{ color: wCount > 0 ? color : '#78716c' }}
+              >
+                {wCount}
               </span>
-              <span className="truncate mx-1 text-[10px] hidden sm:inline">{tag}</span>
-              <span className="font-semibold">{count}</span>
+              <span className="col-span-6 flex items-center justify-center gap-2 font-medium text-stone-200">
+                <ReviewTagIcon tag={tag} size={18} />
+                <span>{tag}</span>
+              </span>
+              <span
+                className="col-span-3 font-bold text-center"
+                style={{ color: bCount > 0 ? color : '#78716c' }}
+              >
+                {bCount}
+              </span>
             </button>
           );
         })}
+      </div>
+
+      {/* Opening / Middlegame / Endgame Phase Comparison */}
+      <div className="grid grid-cols-3 gap-2 pt-2 border-t border-stone-800 text-center text-[11px]">
+        {(
+          [
+            ['Opening', white.phases.opening, black.phases.opening],
+            ['Middlegame', white.phases.middlegame, black.phases.middlegame],
+            ['Endgame', white.phases.endgame, black.phases.endgame],
+          ] as const
+        ).map(([phaseName, wVal, bVal]) => (
+          <div key={phaseName} className="rounded-lg bg-[#181714] border border-stone-800 px-2.5 py-2">
+            <div className="text-[10px] uppercase tracking-wider text-stone-400 mb-1">
+              {phaseName}
+            </div>
+            <div className="flex items-center justify-center gap-2 font-bold">
+              <span className="text-stone-100">
+                {wVal !== null && wVal !== undefined ? `${wVal.toFixed(0)}%` : '—'}
+              </span>
+              <span className="text-stone-600">•</span>
+              <span className="text-stone-300">
+                {bVal !== null && bVal !== undefined ? `${bVal.toFixed(0)}%` : '—'}
+              </span>
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   );
@@ -259,6 +294,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
         setError('Please paste a PGN, upload a file, or pick a classic game first.');
         return;
       }
+      void preloadChessSounds();
       setLoading(true);
       setProgress(null);
       setError(null);
@@ -470,10 +506,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
   }, [reviewData]);
 
   const currentReviewMeta = currentPly ? tagByPly.get(currentPly.ply) : undefined;
-  const bestPvList = useMemo(
-    () => currentPly?.top_lines?.[0]?.pv_san ?? [],
-    [currentPly]
-  );
+  const bestPvList = useMemo(() => currentPly?.top_lines?.[0]?.pv_san ?? [], [currentPly]);
 
   const { displayedFen, pvLastMove } = useMemo(() => {
     if (!currentPly) {
@@ -504,6 +537,28 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
           : null,
     };
   }, [bestPvList, currentPly, pvStep, retryBoardFen, retryMode, showBestPreview]);
+
+  // Compute on-board Chess.com corner badge position for the destination square
+  const cornerBadgePos = useMemo(() => {
+    if (!currentPly || !currentReviewMeta || retryMode || showBestPreview) return null;
+    if (currentPly.uci.length < 4) return null;
+    const dest = currentPly.uci.slice(2, 4);
+    const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    const fIdx = files.indexOf(dest[0]);
+    const rIdx = Number(dest[1]) - 1;
+    if (fIdx < 0 || rIdx < 0 || rIdx > 7) return null;
+
+    const col = orientation === 'black' ? 7 - fIdx : fIdx;
+    const row = orientation === 'black' ? rIdx : 7 - rIdx;
+    const rightEdge = col === 7;
+    const topEdge = row === 0;
+    return {
+      leftPct: (col + 1) * 12.5,
+      topPct: row * 12.5,
+      transform: `translate(${rightEdge ? '-96%' : '-72%'}, ${topEdge ? '8%' : '-18%'})`,
+      tag: currentReviewMeta.tag,
+    };
+  }, [currentPly, currentReviewMeta, orientation, retryMode, showBestPreview]);
 
   const startRetryMove = () => {
     if (!currentPly) return;
@@ -561,7 +616,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
       {
         startSquare: currentPly.best_move_uci.slice(0, 2),
         endSquare: currentPly.best_move_uci.slice(2, 4),
-        color: currentPly.is_top1 ? 'rgba(16, 185, 129, 0.85)' : 'rgba(56, 189, 248, 0.88)',
+        color: currentPly.is_top1 ? 'rgba(129, 182, 76, 0.85)' : 'rgba(92, 139, 176, 0.88)',
       },
     ];
   }, [currentPly, retryMode, showBestPreview]);
@@ -570,7 +625,12 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
     const styles: Record<string, React.CSSProperties> = {};
     if (pvLastMove) {
       styles[pvLastMove.from] = { backgroundColor: 'rgba(255, 255, 0, 0.22)' };
-      styles[pvLastMove.to] = { backgroundColor: 'rgba(255, 255, 0, 0.36)' };
+      styles[pvLastMove.to] = {
+        backgroundColor:
+          !retryMode && !showBestPreview && currentReviewMeta
+            ? REVIEW_ICON_COLORS[currentReviewMeta.tag].squareTint
+            : 'rgba(255, 255, 0, 0.36)',
+      };
     }
     const checkedKingSq = findCheckedKingSquare(displayedFen);
     if (checkedKingSq) {
@@ -581,7 +641,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
       };
     }
     return styles;
-  }, [displayedFen, pvLastMove]);
+  }, [currentReviewMeta, displayedFen, pvLastMove, retryMode, showBestPreview]);
 
   const material = useMemo(() => computeMaterialAndCaptures(displayedFen), [displayedFen]);
 
@@ -705,7 +765,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
               <Award className="w-4 h-4 text-emerald-400" /> Chess Game Review & Coaching
             </h2>
             <p className="text-xs text-stone-400">
-              Move-by-move accuracy, estimated game ratings, Brilliant/Great/Miss/Book tagging, coach commentary, and interactive mistake retries.
+              Chess.com-style move classification icons, on-board square badges, game rating estimates, coach commentary, and interactive mistake retries.
             </p>
           </div>
 
@@ -868,25 +928,19 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <ReviewSummaryCard
-              side="White"
-              playerName={reviewData.headers.White || 'White'}
-              elo={reviewData.headers.WhiteElo}
-              summary={reviewData.game_review.white}
-              activeTagFilter={tagFilter}
-              onToggleTagFilter={(tag) => setTagFilter((cur) => (cur === tag ? null : tag))}
-            />
-            <ReviewSummaryCard
-              side="Black"
-              playerName={reviewData.headers.Black || 'Black'}
-              elo={reviewData.headers.BlackElo}
-              summary={reviewData.game_review.black}
-              activeTagFilter={tagFilter}
-              onToggleTagFilter={(tag) => setTagFilter((cur) => (cur === tag ? null : tag))}
-            />
-          </div>
+          {/* Unified Chess.com White vs Black Comparison Card */}
+          <ChessComComparisonCard
+            whiteName={reviewData.headers.White || 'White'}
+            blackName={reviewData.headers.Black || 'Black'}
+            whiteElo={reviewData.headers.WhiteElo}
+            blackElo={reviewData.headers.BlackElo}
+            white={reviewData.game_review.white}
+            black={reviewData.game_review.black}
+            activeTagFilter={tagFilter}
+            onToggleTagFilter={(tag) => setTagFilter((cur) => (cur === tag ? null : tag))}
+          />
 
+          {/* Key Turning Points Strip */}
           {reviewData.game_review.key_moments.length > 0 && (
             <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -902,19 +956,18 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
               </div>
               <div className="flex flex-wrap gap-2">
                 {reviewData.game_review.key_moments.map((km) => {
-                  const meta = REVIEW_TAG_META[km.tag];
                   const active = km.ply_idx === selectedPlyIdx;
                   return (
                     <button
                       key={km.ply}
                       onClick={() => selectPly(km.ply_idx, true)}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs cursor-pointer transition ${
+                      className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs cursor-pointer transition ${
                         active
-                          ? `${meta.badgeClass} ring-1 ring-white/40 font-semibold`
+                          ? 'bg-stone-800 border-stone-500 ring-1 ring-white/40 font-semibold text-stone-100'
                           : 'bg-[#181714] border-stone-800 hover:bg-stone-800 text-stone-200'
                       }`}
                     >
-                      <span className={`font-bold ${meta.textClass}`}>{meta.symbol}</span>
+                      <ReviewTagIcon tag={km.tag} size={18} />
                       <span>{km.move}</span>
                       <span className="text-[10px] text-stone-400">({km.tag})</span>
                     </button>
@@ -925,6 +978,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
           )}
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Left: Eval Bar + Board with On-Square Classification Badge + Controls */}
             <div className="lg:col-span-6 flex flex-col items-center">
               <div className="flex items-stretch gap-3 w-full justify-center">
                 <EvalBar
@@ -939,7 +993,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                 />
                 <div className="flex flex-col items-center gap-2 w-full max-w-[460px]">
                   {renderPlayerBar(topSide)}
-                  <div className="w-full aspect-square rounded-lg overflow-hidden border border-stone-700 shadow-2xl">
+                  <div className="relative w-full aspect-square rounded-lg overflow-hidden border border-stone-700 shadow-2xl">
                     <Chessboard
                       options={{
                         position: displayedFen,
@@ -955,6 +1009,20 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                             : false,
                       }}
                     />
+
+                    {/* Chess.com-style Destination Square Corner Icon Stamp */}
+                    {cornerBadgePos && (
+                      <div
+                        className="pointer-events-none absolute z-10"
+                        style={{
+                          left: `${cornerBadgePos.leftPct}%`,
+                          top: `${cornerBadgePos.topPct}%`,
+                          transform: cornerBadgePos.transform,
+                        }}
+                      >
+                        <ReviewTagIcon tag={cornerBadgePos.tag} size={28} withShadow />
+                      </div>
+                    )}
                   </div>
                   {renderPlayerBar(bottomSide)}
                 </div>
@@ -1039,34 +1107,48 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
               </div>
             </div>
 
+            {/* Right: Chess.com Coach Speech Bubble, Eval Graph & Annotated Move List */}
             <div className="lg:col-span-6 space-y-4">
               {currentPly && currentReviewMeta && (
                 <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4 space-y-3 shadow-lg">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`px-2 py-0.5 rounded-md border text-xs font-extrabold ${
-                          REVIEW_TAG_META[currentReviewMeta.tag].badgeClass
-                        }`}
-                      >
-                        {REVIEW_TAG_META[currentReviewMeta.tag].symbol} {currentReviewMeta.tag}
-                      </span>
-                      <span className="text-sm font-bold text-stone-100">
-                        {currentPly.move_number}
-                        {currentPly.color === 'white' ? '. ' : '... '}
-                        {currentPly.san}
-                      </span>
+                  {/* Coach Bubble Row */}
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-300 shrink-0 mt-0.5">
+                      <GraduationCap className="w-5 h-5" />
                     </div>
-                    <span className="text-xs font-mono text-stone-400">
-                      Eval: <strong className="text-stone-100">{formatEvalLabel(currentPly.eval_after_cp_white, null)}</strong>
-                    </span>
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <ReviewTagIcon tag={currentReviewMeta.tag} size={26} />
+                          <span className="text-sm font-bold text-stone-100">
+                            {currentPly.move_number}
+                            {currentPly.color === 'white' ? '.' : '...'} {currentPly.san}{' '}
+                            <span
+                              style={{ color: REVIEW_ICON_COLORS[currentReviewMeta.tag].bg }}
+                            >
+                              {REVIEW_ICON_COLORS[currentReviewMeta.tag].headline}
+                            </span>
+                          </span>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded font-mono text-xs font-bold ${
+                            currentPly.eval_after_cp_white >= 0
+                              ? 'bg-stone-100 text-stone-900'
+                              : 'bg-stone-900 text-stone-100 border border-stone-700'
+                          }`}
+                        >
+                          {formatEvalLabel(currentPly.eval_after_cp_white, null)}
+                        </span>
+                      </div>
+
+                      <div className="relative rounded-xl bg-[#2b2824] border border-stone-700/80 px-3.5 py-2.5 text-xs leading-relaxed text-stone-100">
+                        {currentReviewMeta.coach_comment}
+                      </div>
+                    </div>
                   </div>
 
-                  <p className="text-xs leading-relaxed text-stone-200 bg-[#181714] border border-stone-800 rounded-lg p-3">
-                    {currentReviewMeta.coach_comment}
-                  </p>
-
-                  <div className="flex flex-wrap items-center gap-2">
+                  {/* Interactive Actions */}
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     {bestPvList.length > 0 && (
                       <button
                         onClick={() => {
@@ -1085,8 +1167,8 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                       >
                         <Play className="w-3 h-3" />
                         {showBestPreview
-                          ? 'Exit Best Line'
-                          : `Show Best (${currentPly.best_move_san})`}
+                          ? 'Back to Game Move'
+                          : `Show Follow-Up (${currentPly.best_move_san})`}
                       </button>
                     )}
 
@@ -1096,7 +1178,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                         className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
                           retryMode
                             ? 'bg-amber-600/30 border-amber-400/60 text-amber-200'
-                            : 'bg-emerald-600/20 hover:bg-emerald-600/30 border-emerald-500/40 text-emerald-300'
+                            : 'bg-emerald-600 hover:bg-emerald-500 border-emerald-500 text-white shadow'
                         }`}
                       >
                         {retryMode ? (
@@ -1173,11 +1255,12 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                 </div>
               )}
 
+              {/* Chess.com-style Monochrome Eval Advantage Chart */}
               <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4">
                 <div className="flex items-center justify-between mb-2">
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
                     {chartMetric === 'advantage'
-                      ? 'Evaluation Advantage Graph (Pawns, Click to Jump)'
+                      ? 'Evaluation Advantage Graph (Click to Jump)'
                       : 'White Win Probability Timeline'}
                   </h3>
                   <div className="flex gap-1 bg-[#161512] p-0.5 rounded-lg border border-stone-800 text-[11px]">
@@ -1185,7 +1268,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                       onClick={() => setChartMetric('advantage')}
                       className={`px-2 py-0.5 rounded cursor-pointer ${
                         chartMetric === 'advantage'
-                          ? 'bg-emerald-600 text-white font-semibold'
+                          ? 'bg-stone-200 text-stone-900 font-semibold'
                           : 'text-stone-400'
                       }`}
                     >
@@ -1195,7 +1278,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                       onClick={() => setChartMetric('win')}
                       className={`px-2 py-0.5 rounded cursor-pointer ${
                         chartMetric === 'win'
-                          ? 'bg-sky-600 text-white font-semibold'
+                          ? 'bg-emerald-600 text-white font-semibold'
                           : 'text-stone-400'
                       }`}
                     >
@@ -1234,21 +1317,22 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                         <ReferenceLine y={50} stroke="#57534e" />
                       )}
                       {currentPly && (
-                        <ReferenceLine x={currentPly.ply} stroke="#10b981" strokeDasharray="2 2" />
+                        <ReferenceLine x={currentPly.ply} stroke="#81b64c" strokeDasharray="2 2" />
                       )}
                       <Area
                         type="monotone"
                         dataKey={chartMetric === 'advantage' ? 'advantage' : 'whiteWinPct'}
                         name={chartMetric === 'advantage' ? 'Eval (White +)' : 'White Win %'}
-                        stroke="#10b981"
-                        fill="#10b981"
-                        fillOpacity={0.22}
+                        stroke={chartMetric === 'advantage' ? '#e7e5e4' : '#10b981'}
+                        fill={chartMetric === 'advantage' ? '#f5f5f4' : '#10b981'}
+                        fillOpacity={chartMetric === 'advantage' ? 0.35 : 0.22}
                       />
                     </AreaChart>
                   </ResponsiveContainer>
                 </div>
               </div>
 
+              {/* Annotated Move List with Circular Review Icons */}
               <div className="rounded-xl bg-[#211f1c] border border-stone-800 p-4">
                 <div className="flex items-center justify-between mb-2">
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
@@ -1288,15 +1372,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                             }`}
                           >
                             <span className="font-semibold">{pair.white.san}</span>
-                            {wMeta && (
-                              <span
-                                className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
-                                  REVIEW_TAG_META[wMeta.tag].badgeClass
-                                }`}
-                              >
-                                {REVIEW_TAG_META[wMeta.tag].symbol}
-                              </span>
-                            )}
+                            {wMeta && <ReviewTagIcon tag={wMeta.tag} size={16} />}
                           </button>
                         )}
                         {pair.black && (
@@ -1314,15 +1390,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
                             }`}
                           >
                             <span className="font-semibold">{pair.black.san}</span>
-                            {bMeta && (
-                              <span
-                                className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
-                                  REVIEW_TAG_META[bMeta.tag].badgeClass
-                                }`}
-                              >
-                                {REVIEW_TAG_META[bMeta.tag].symbol}
-                              </span>
-                            )}
+                            {bMeta && <ReviewTagIcon tag={bMeta.tag} size={16} />}
                           </button>
                         )}
                       </div>

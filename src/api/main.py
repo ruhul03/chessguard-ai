@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import io
 import json
 import math
 import random
 import re
+import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
@@ -50,6 +52,30 @@ if PLOTS_DIR.exists():
 
 model_suite = CheatingModelSuite()
 engine_executor = ThreadPoolExecutor(max_workers=2)
+live_executor = ThreadPoolExecutor(max_workers=4)
+
+_bot_engine_lock = threading.Lock()
+_bot_engine: chess.engine.SimpleEngine | None = None
+_fen_eval_lock = threading.Lock()
+_fen_analyzer: StockfishAnalyzer | None = None
+
+
+def _shutdown_engines() -> None:
+    global _bot_engine, _fen_analyzer
+    with _bot_engine_lock:
+        if _bot_engine is not None:
+            try:
+                _bot_engine.quit()
+            except Exception:
+                pass
+            _bot_engine = None
+    with _fen_eval_lock:
+        if _fen_analyzer is not None:
+            _fen_analyzer.close()
+            _fen_analyzer = None
+
+
+atexit.register(_shutdown_engines)
 
 
 class AnalyzePGNRequest(BaseModel):
@@ -155,7 +181,10 @@ def get_sample_pgns() -> dict[str, str]:
 @app.post("/api/fetch-lichess-game")
 def fetch_lichess_game(req: FetchLichessRequest) -> dict[str, str]:
     raw = req.url_or_id.strip()
-    m = re.search(r"(?:lichess\.org/)?([A-Za-z0-9]{8})", raw)
+    m = re.match(
+        r"^(?:https?://)?(?:www\.)?lichess\.org/(?:game/export/)?([A-Za-z0-9]{8})(?:[/?#]|$)",
+        raw,
+    ) or re.match(r"^([A-Za-z0-9]{8})$", raw)
     if not m:
         raise HTTPException(
             status_code=400,
@@ -182,8 +211,16 @@ def fetch_lichess_game(req: FetchLichessRequest) -> dict[str, str]:
 
 
 def _run_fen_eval(fen: str, time_limit: float, multipv: int) -> dict[str, Any]:
-    with StockfishAnalyzer(threads=2, hash_mb=64) as analyzer:
-        return analyzer.evaluate_fen(fen=fen, time_limit=time_limit, multipv=multipv)
+    global _fen_analyzer
+    with _fen_eval_lock:
+        if _fen_analyzer is None:
+            _fen_analyzer = StockfishAnalyzer(threads=2, hash_mb=64)
+        try:
+            return _fen_analyzer.evaluate_fen(fen=fen, time_limit=time_limit, multipv=multipv)
+        except Exception:
+            _fen_analyzer.close()
+            _fen_analyzer = StockfishAnalyzer(threads=2, hash_mb=64)
+            return _fen_analyzer.evaluate_fen(fen=fen, time_limit=time_limit, multipv=multipv)
 
 
 @app.post("/api/evaluate-fen")
@@ -195,7 +232,7 @@ async def evaluate_fen(req: EvaluateFENRequest) -> dict[str, Any]:
 
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
-        engine_executor, _run_fen_eval, req.fen, req.time_limit, req.multipv
+        live_executor, _run_fen_eval, req.fen, req.time_limit, req.multipv
     )
 
 
@@ -241,7 +278,7 @@ def _run_pgn_analysis(
             on_progress=on_progress,
         )
 
-    model_suite.reload()
+    model_suite.reload_if_needed()
     reports: dict[str, Any] = {}
     for side in ("white", "black"):
         try:
@@ -339,7 +376,7 @@ def _run_batch_pgn_audit(
     if not selected:
         raise ValueError(f"No games found for player '{chosen_player}'.")
 
-    model_suite.reload()
+    model_suite.reload_if_needed()
     game_rows: list[dict[str, Any]] = []
     with StockfishAnalyzer(threads=2, hash_mb=64) as analyzer:
         for label, side, matchup, pgn_str in selected:
@@ -428,18 +465,38 @@ async def analyze_pgn(req: AnalyzePGNRequest) -> dict[str, Any]:
 
 
 def _play_bot_move_sync(fen: str, elo: int, time_limit: float) -> dict[str, Any]:
+    global _bot_engine
     board = chess.Board(fen)
     if board.is_game_over():
         return {"is_game_over": True, "fen": fen, "move": None}
 
-    sf_path = find_stockfish_binary()
-    with chess.engine.SimpleEngine.popen_uci(str(sf_path)) as eng:
-        if elo >= 1320 and "UCI_LimitStrength" in eng.options:
-            eng.configure({"Threads": 1, "UCI_LimitStrength": True, "UCI_Elo": min(2850, elo)})
-        else:
-            skill = max(0, min(20, int((elo - 600) / 100)))
-            eng.configure({"Threads": 1, "UCI_LimitStrength": False, "Skill Level": skill})
-        res = eng.play(board, chess.engine.Limit(time=time_limit))
+    with _bot_engine_lock:
+        for attempt in range(2):
+            try:
+                if _bot_engine is None:
+                    sf_path = find_stockfish_binary()
+                    _bot_engine = chess.engine.SimpleEngine.popen_uci(str(sf_path))
+                if elo >= 1320 and "UCI_LimitStrength" in _bot_engine.options:
+                    _bot_engine.configure(
+                        {"Threads": 1, "UCI_LimitStrength": True, "UCI_Elo": min(2850, elo)}
+                    )
+                else:
+                    skill = max(0, min(20, int((elo - 600) / 100)))
+                    _bot_engine.configure(
+                        {"Threads": 1, "UCI_LimitStrength": False, "Skill Level": skill}
+                    )
+                res = _bot_engine.play(board, chess.engine.Limit(time=time_limit))
+                break
+            except Exception:
+                if _bot_engine is not None:
+                    try:
+                        _bot_engine.quit()
+                    except Exception:
+                        pass
+                    _bot_engine = None
+                if attempt == 1:
+                    raise
+
         if res.move is None:
             return {"is_game_over": True, "fen": fen, "move": None}
         san = board.san(res.move)
@@ -472,7 +529,7 @@ async def play_bot_move(req: BotMoveRequest) -> dict[str, Any]:
 
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
-        engine_executor, _play_bot_move_sync, req.fen, req.elo, req.time_limit
+        live_executor, _play_bot_move_sync, req.fen, req.elo, req.time_limit
     )
 
 
@@ -581,7 +638,7 @@ async def ws_live_analysis(websocket: WebSocket) -> None:
 
             # Pass 1: quick snappy preview (0.05s) so UI updates immediately
             fast_res = await loop.run_in_executor(
-                None,
+                live_executor,
                 analyzer.evaluate_fen,
                 fen,
                 min(0.05, time_limit),
@@ -598,7 +655,7 @@ async def ws_live_analysis(websocket: WebSocket) -> None:
 
             # Pass 2: deeper refined evaluation
             deep_res = await loop.run_in_executor(
-                None,
+                live_executor,
                 analyzer.evaluate_fen,
                 fen,
                 time_limit,

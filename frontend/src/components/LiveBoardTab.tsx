@@ -42,6 +42,7 @@ import {
   findCheckedKingSquare,
   findHangingSquares,
   playChessSound,
+  preloadChessSounds,
   QUALITY_BADGE_STYLES,
   renderBoardToPngBlob,
 } from '../utils/chessHelpers';
@@ -298,6 +299,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
 
   // Connect WebSocket for real-time Stockfish suggestions & WDL
   useEffect(() => {
+    void preloadChessSounds();
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${window.location.host}/ws/live-analysis`;
     let reconnectTimer: number | undefined;
