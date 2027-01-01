@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Award, BarChart3, Cpu, ShieldCheck } from 'lucide-react';
 import { CheatingDetectorTab } from './components/CheatingDetectorTab';
 import { GameReviewTab } from './components/GameReviewTab';
@@ -9,6 +9,12 @@ type TabKey = 'live' | 'review' | 'detector' | 'benchmarks';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('live');
+  const [visitedTabs, setVisitedTabs] = useState<Record<TabKey, boolean>>({
+    live: true,
+    review: false,
+    detector: false,
+    benchmarks: false,
+  });
   const [sharedPgn, setSharedPgn] = useState<string | null>(null);
   const [sharedReviewPgn, setSharedReviewPgn] = useState<{
     pgn: string;
@@ -17,20 +23,37 @@ export function App() {
   } | null>(null);
   const [sharedFen, setSharedFen] = useState<{ fen: string; nonce: number } | null>(null);
 
-  const handleSendToDetector = (pgn: string) => {
-    setSharedPgn(pgn);
-    setActiveTab('detector');
-  };
+  const switchTab = useCallback((tab: TabKey) => {
+    setActiveTab(tab);
+    setVisitedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
+    window.setTimeout(() => {
+      window.dispatchEvent(new Event('resize'));
+    }, 30);
+  }, []);
 
-  const handleSendToReview = (pgn: string, autoRun = true) => {
-    setSharedReviewPgn({ pgn, autoRun, nonce: Date.now() });
-    setActiveTab('review');
-  };
+  const handleSendToDetector = useCallback(
+    (pgn: string) => {
+      setSharedPgn(pgn);
+      switchTab('detector');
+    },
+    [switchTab]
+  );
 
-  const handleOpenInLiveBoard = (fen: string) => {
-    setSharedFen({ fen, nonce: Date.now() });
-    setActiveTab('live');
-  };
+  const handleSendToReview = useCallback(
+    (pgn: string, autoRun = true) => {
+      setSharedReviewPgn({ pgn, autoRun, nonce: Date.now() });
+      switchTab('review');
+    },
+    [switchTab]
+  );
+
+  const handleOpenInLiveBoard = useCallback(
+    (fen: string) => {
+      setSharedFen({ fen, nonce: Date.now() });
+      switchTab('live');
+    },
+    [switchTab]
+  );
 
   return (
     <div className="min-h-screen bg-[#161512] text-stone-100 flex flex-col">
@@ -53,7 +76,7 @@ export function App() {
 
           <nav className="flex flex-wrap items-center gap-1.5 bg-[#141310] p-1 rounded-xl border border-stone-800">
             <button
-              onClick={() => setActiveTab('live')}
+              onClick={() => switchTab('live')}
               className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
                 activeTab === 'live'
                   ? 'bg-emerald-600 text-white shadow'
@@ -63,7 +86,7 @@ export function App() {
               <Cpu className="w-3.5 h-3.5" /> Live Board & Suggestions
             </button>
             <button
-              onClick={() => setActiveTab('review')}
+              onClick={() => switchTab('review')}
               className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
                 activeTab === 'review'
                   ? 'bg-emerald-600 text-white shadow'
@@ -73,7 +96,7 @@ export function App() {
               <Award className="w-3.5 h-3.5" /> Game Review
             </button>
             <button
-              onClick={() => setActiveTab('detector')}
+              onClick={() => switchTab('detector')}
               className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
                 activeTab === 'detector'
                   ? 'bg-emerald-600 text-white shadow'
@@ -83,7 +106,7 @@ export function App() {
               <ShieldCheck className="w-3.5 h-3.5" /> PGN Cheating Detector
             </button>
             <button
-              onClick={() => setActiveTab('benchmarks')}
+              onClick={() => switchTab('benchmarks')}
               className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
                 activeTab === 'benchmarks'
                   ? 'bg-emerald-600 text-white shadow'
@@ -96,30 +119,38 @@ export function App() {
         </div>
       </header>
 
-      {/* Main Content */}
+      {/* Main Content (preserves live WS, analysis, and review state across tab switches) */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
-        {activeTab === 'live' && (
+        <div className={activeTab === 'live' ? '' : 'hidden'}>
           <LiveBoardTab
             onSendToDetector={handleSendToDetector}
             onSendToReview={(pgn) => handleSendToReview(pgn, true)}
             externalFen={sharedFen}
           />
+        </div>
+        {visitedTabs.review && (
+          <div className={activeTab === 'review' ? '' : 'hidden'}>
+            <GameReviewTab
+              externalPgn={sharedReviewPgn}
+              onSendToDetector={handleSendToDetector}
+              onOpenInLiveBoard={handleOpenInLiveBoard}
+            />
+          </div>
         )}
-        {activeTab === 'review' && (
-          <GameReviewTab
-            externalPgn={sharedReviewPgn}
-            onSendToDetector={handleSendToDetector}
-            onOpenInLiveBoard={handleOpenInLiveBoard}
-          />
+        {visitedTabs.detector && (
+          <div className={activeTab === 'detector' ? '' : 'hidden'}>
+            <CheatingDetectorTab
+              externalPgn={sharedPgn}
+              onOpenInLiveBoard={handleOpenInLiveBoard}
+              onOpenInReview={(pgn) => handleSendToReview(pgn, true)}
+            />
+          </div>
         )}
-        {activeTab === 'detector' && (
-          <CheatingDetectorTab
-            externalPgn={sharedPgn}
-            onOpenInLiveBoard={handleOpenInLiveBoard}
-            onOpenInReview={(pgn) => handleSendToReview(pgn, true)}
-          />
+        {visitedTabs.benchmarks && (
+          <div className={activeTab === 'benchmarks' ? '' : 'hidden'}>
+            <ModelComparisonTab />
+          </div>
         )}
-        {activeTab === 'benchmarks' && <ModelComparisonTab />}
       </main>
     </div>
   );

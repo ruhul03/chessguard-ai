@@ -31,7 +31,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { EvalBar, formatEvalLabel } from './EvalBar';
+import { EvalBar } from './EvalBar';
 import type { LiveEvalPayload } from '../types';
 import {
   BOARD_THEMES,
@@ -41,6 +41,7 @@ import {
   countPositionRepetitions,
   findCheckedKingSquare,
   findHangingSquares,
+  formatEvalLabel,
   playChessSound,
   preloadChessSounds,
   QUALITY_BADGE_STYLES,
@@ -187,23 +188,35 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
 
   const evalCacheRef = useRef<Map<string, LiveEvalPayload>>(new Map());
   const wsRef = useRef<WebSocket | null>(null);
+  const latestEvalReqRef = useRef<{ fen: string; multipv: number; time_limit: number }>({
+    fen: new Chess().fen(),
+    multipv: 3,
+    time_limit: 0.25,
+  });
+  const botReqIdRef = useRef<number>(0);
+  const handledExternalFenNonceRef = useRef<number | null>(null);
 
-  // Apply external FEN when sent from Cheating Detector replay
+  // Apply external FEN when sent from Game Review or Cheating Detector
   useEffect(() => {
     if (!externalFen?.fen) return;
-    try {
-      const loaded = new Chess(externalFen.fen);
-      setStartFen(loaded.fen());
-      setGame(loaded);
-      setHistory([]);
-      setViewIndex(-1);
-      setSelectedSquare(null);
-      setManualOutcome(null);
-      setPremove(null);
-      setIoStatus('Opened position from PGN Detector.');
-    } catch {
-      // ignore invalid external FEN
-    }
+    if (handledExternalFenNonceRef.current === externalFen.nonce) return;
+    handledExternalFenNonceRef.current = externalFen.nonce;
+    const timer = window.setTimeout(() => {
+      try {
+        const loaded = new Chess(externalFen.fen);
+        setStartFen(loaded.fen());
+        setGame(loaded);
+        setHistory([]);
+        setViewIndex(-1);
+        setSelectedSquare(null);
+        setManualOutcome(null);
+        setPremove(null);
+        setIoStatus('Opened position on Live Board.');
+      } catch {
+        // ignore invalid external FEN
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [externalFen]);
 
   const activeIdx = useMemo(() => {
@@ -312,7 +325,7 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
 
       ws.onopen = () => {
         setWsConnected(true);
-        ws.send(JSON.stringify({ fen: currentFen, multipv, time_limit: engineTime }));
+        ws.send(JSON.stringify(latestEvalReqRef.current));
       };
 
       ws.onmessage = (evt) => {
@@ -344,9 +357,10 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
   }, []);
 
   useEffect(() => {
+    latestEvalReqRef.current = { fen: currentFen, multipv, time_limit: engineTime };
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ fen: currentFen, multipv, time_limit: engineTime }));
+      ws.send(JSON.stringify(latestEvalReqRef.current));
     }
   }, [currentFen, engineTime, multipv]);
 
@@ -567,8 +581,11 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
     if (!playVsBot || !premove) return;
     if (game.turn() === botColor || game.isGameOver() || manualOutcome) return;
     const queued = premove;
-    setPremove(null);
-    executeMove(queued.from, queued.to, queued.promotion || 'q');
+    const timer = window.setTimeout(() => {
+      setPremove(null);
+      executeMove(queued.from, queued.to, queued.promotion || 'q');
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [botColor, executeMove, game, manualOutcome, playVsBot, premove]);
 
   // Trigger Stockfish bot move when playing vs bot
@@ -578,16 +595,24 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
     if (manualOutcome || game.isGameOver()) return;
     if (game.turn() !== botColor) return;
 
+    const reqId = ++botReqIdRef.current;
     let cancelled = false;
-    setBotThinking(true);
+    const loadingTimer = window.setTimeout(() => {
+      if (!cancelled) setBotThinking(true);
+    }, 0);
+
     fetch('/api/play-bot-move', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fen: game.fen(), elo: botElo, time_limit: 0.25 }),
     })
-      .then((r) => r.json())
+      .then(async (r) => {
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.detail || 'Bot engine error');
+        return data;
+      })
       .then((data) => {
-        if (cancelled || !data.move) return;
+        if (cancelled || reqId !== botReqIdRef.current || !data.move) return;
         const next = new Chess(startFen);
         for (const h of history) {
           next.move({
@@ -631,13 +656,22 @@ export const LiveBoardTab: React.FC<LiveBoardTabProps> = ({
           ]);
         }
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (!cancelled) {
+          setIoStatus(err instanceof Error ? err.message : 'Failed to fetch bot move');
+        }
+      })
       .finally(() => {
-        if (!cancelled) setBotThinking(false);
+        if (reqId === botReqIdRef.current) {
+          setBotThinking(false);
+        }
       });
 
     return () => {
       cancelled = true;
+      window.clearTimeout(loadingTimer);
+      botReqIdRef.current += 1;
+      setBotThinking(false);
     };
   }, [playVsBot, botColor, botElo, game, history, manualOutcome, muted, startFen, timeControl, viewIndex]);
 

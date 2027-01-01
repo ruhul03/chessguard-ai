@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import type { Square } from 'chess.js';
 import { Chessboard } from 'react-chessboard';
@@ -38,8 +38,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { EvalBar, formatEvalLabel } from './EvalBar';
-import { REVIEW_ICON_COLORS, ReviewTagIcon } from './ReviewTagIcon';
+import { EvalBar } from './EvalBar';
+import { ReviewTagIcon } from './ReviewTagIcon';
 import type {
   GameReviewResponse,
   PlyAnalysis,
@@ -50,8 +50,10 @@ import {
   BOARD_THEMES,
   computeMaterialAndCaptures,
   findCheckedKingSquare,
+  formatEvalLabel,
   playChessSound,
   preloadChessSounds,
+  REVIEW_ICON_COLORS,
 } from '../utils/chessHelpers';
 import type { BoardThemeKey, SoundKind } from '../utils/chessHelpers';
 
@@ -287,6 +289,7 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
     message: string;
   } | null>(null);
   const [retryBoardFen, setRetryBoardFen] = useState<string | null>(null);
+  const handledExternalNonceRef = useRef<number | null>(null);
 
   const runReview = useCallback(
     async (sourcePgn: string) => {
@@ -379,12 +382,18 @@ export const GameReviewTab: React.FC<GameReviewTabProps> = ({
   );
 
   useEffect(() => {
-    if (externalPgn?.pgn && externalPgn.pgn.trim()) {
-      setPgnText(externalPgn.pgn);
-      if (externalPgn.autoRun) {
-        runReview(externalPgn.pgn);
+    if (!externalPgn?.pgn || !externalPgn.pgn.trim()) return;
+    if (handledExternalNonceRef.current === externalPgn.nonce) return;
+    handledExternalNonceRef.current = externalPgn.nonce;
+    const incoming = externalPgn.pgn;
+    const shouldAutoRun = Boolean(externalPgn.autoRun);
+    const timer = window.setTimeout(() => {
+      setPgnText(incoming);
+      if (shouldAutoRun) {
+        void runReview(incoming);
       }
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [externalPgn, runReview]);
 
   const loadSampleHuman = async () => {

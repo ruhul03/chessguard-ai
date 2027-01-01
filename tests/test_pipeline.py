@@ -136,6 +136,11 @@ def test_api_endpoints_and_websocket() -> None:
 
     bad_lichess = client.post("/api/fetch-lichess-game", json={"url_or_id": "not-a-valid-game"})
     assert bad_lichess.status_code == 400
+    bad_lichess_path = client.post(
+        "/api/fetch-lichess-game",
+        json={"url_or_id": "https://lichess.org/training/12345"},
+    )
+    assert bad_lichess_path.status_code == 400
 
     with client.websocket_connect("/ws/analyze-pgn") as ws_pgn:
         ws_pgn.send_json({"pgn": OPERA_GAME_PGN, "time_per_ply": 0.02})

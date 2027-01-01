@@ -14,6 +14,25 @@ import type { EvaluationSummary, ModelMetricRow } from '../types';
 
 type SortField = 'accuracy' | 'precision' | 'recall' | 'f1_score' | 'roc_auc' | 'test_infer_ms';
 
+const SortHeader: React.FC<{
+  label: string;
+  field: SortField;
+  activeField: SortField;
+  onSort: (field: SortField) => void;
+}> = ({ label, field, activeField, onSort }) => (
+  <th className="py-2 px-2">
+    <button
+      onClick={() => onSort(field)}
+      className={`inline-flex items-center gap-1 hover:text-stone-200 cursor-pointer ${
+        activeField === field ? 'text-emerald-300 font-semibold' : ''
+      }`}
+    >
+      {label}
+      <ArrowUpDown className="w-3 h-3" />
+    </button>
+  </th>
+);
+
 export const ModelComparisonTab: React.FC = () => {
   const [summary, setSummary] = useState<EvaluationSummary | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -40,7 +59,29 @@ export const ModelComparisonTab: React.FC = () => {
   };
 
   useEffect(() => {
-    loadMetrics();
+    let cancelled = false;
+    fetch('/api/model-metrics')
+      .then(async (resp) => {
+        if (!resp.ok) {
+          const err = await resp.json();
+          throw new Error(err.detail || 'Evaluation summary not ready');
+        }
+        return resp.json();
+      })
+      .then((data) => {
+        if (!cancelled) setSummary(data);
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          setError(e instanceof Error ? e.message : 'Failed to load metrics');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -111,20 +152,6 @@ export const ModelComparisonTab: React.FC = () => {
 
   const bestModel = [...summary.models].sort((a, b) => b.f1_score - a.f1_score)[0];
 
-  const SortHeader: React.FC<{ label: string; field: SortField }> = ({ label, field }) => (
-    <th className="py-2 px-2">
-      <button
-        onClick={() => handleSort(field)}
-        className={`inline-flex items-center gap-1 hover:text-stone-200 cursor-pointer ${
-          sortField === field ? 'text-emerald-300 font-semibold' : ''
-        }`}
-      >
-        {label}
-        <ArrowUpDown className="w-3 h-3" />
-      </button>
-    </th>
-  );
-
   return (
     <div className="space-y-6">
       {/* Dataset Overview */}
@@ -166,12 +193,12 @@ export const ModelComparisonTab: React.FC = () => {
           <thead className="text-stone-400 border-b border-stone-800">
             <tr>
               <th className="py-2 pr-3">Model</th>
-              <SortHeader label="Accuracy" field="accuracy" />
-              <SortHeader label="Precision" field="precision" />
-              <SortHeader label="Recall" field="recall" />
-              <SortHeader label="F1-Score (95% CI)" field="f1_score" />
-              <SortHeader label="ROC-AUC" field="roc_auc" />
-              <SortHeader label="Infer (ms)" field="test_infer_ms" />
+              <SortHeader label="Accuracy" field="accuracy" activeField={sortField} onSort={handleSort} />
+              <SortHeader label="Precision" field="precision" activeField={sortField} onSort={handleSort} />
+              <SortHeader label="Recall" field="recall" activeField={sortField} onSort={handleSort} />
+              <SortHeader label="F1-Score (95% CI)" field="f1_score" activeField={sortField} onSort={handleSort} />
+              <SortHeader label="ROC-AUC" field="roc_auc" activeField={sortField} onSort={handleSort} />
+              <SortHeader label="Infer (ms)" field="test_infer_ms" activeField={sortField} onSort={handleSort} />
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-800/70">

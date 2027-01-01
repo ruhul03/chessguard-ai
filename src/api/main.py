@@ -182,7 +182,9 @@ def get_sample_pgns() -> dict[str, str]:
 def fetch_lichess_game(req: FetchLichessRequest) -> dict[str, str]:
     raw = req.url_or_id.strip()
     m = re.match(
-        r"^(?:https?://)?(?:www\.)?lichess\.org/(?:game/export/)?([A-Za-z0-9]{8})(?:[/?#]|$)",
+        r"^(?:https?://)?(?:www\.)?lichess\.org/(?:game/export/)?"
+        r"(?!(?:training|analysis|practice|variants|patterns|tutorial|streamer)(?:[/?#]|$))"
+        r"([A-Za-z0-9]{8})(?:[A-Za-z0-9]{4})?(?:/(?:white|black))?(?:[?#].*)?$",
         raw,
     ) or re.match(r"^([A-Za-z0-9]{8})$", raw)
     if not m:

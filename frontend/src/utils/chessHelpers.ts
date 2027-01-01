@@ -1,5 +1,6 @@
 import { Chess } from 'chess.js';
 import type { Square } from 'chess.js';
+import type { ReviewTag } from '../types';
 
 export type SoundKind = 'move' | 'capture' | 'check' | 'castle' | 'promote' | 'gameover';
 
@@ -764,3 +765,84 @@ export async function renderBoardToPngBlob(options: {
     }, 'image/png');
   });
 }
+
+export function formatEvalLabel(cpWhite: number, mateWhite: number | null): string {
+  if (mateWhite !== null && mateWhite !== undefined) {
+    return mateWhite > 0 ? `M${mateWhite}` : `-M${Math.abs(mateWhite)}`;
+  }
+  // Decode Stockfish analyzer's smooth mate-in-N centipawn encoding (+/- (10000 - min(abs(mate), 50)*100))
+  if (Math.abs(cpWhite) >= 5000) {
+    const movesToMate = Math.max(0, Math.round((10000 - Math.abs(cpWhite)) / 100));
+    if (movesToMate === 0) return cpWhite > 0 ? '#' : '-#';
+    return cpWhite > 0 ? `M${movesToMate}` : `-M${movesToMate}`;
+  }
+  const pawns = cpWhite / 100;
+  if (Math.abs(pawns) < 0.05) return '0.0';
+  return pawns > 0 ? `+${pawns.toFixed(1)}` : pawns.toFixed(1);
+}
+
+export const REVIEW_ICON_COLORS: Record<
+  ReviewTag,
+  { bg: string; ring: string; squareTint: string; headline: string }
+> = {
+  Brilliant: {
+    bg: '#1baca6',
+    ring: '#5eead4',
+    squareTint: 'rgba(27, 172, 166, 0.42)',
+    headline: 'is Brilliant!',
+  },
+  Great: {
+    bg: '#5c8bb0',
+    ring: '#93c5fd',
+    squareTint: 'rgba(92, 139, 176, 0.42)',
+    headline: 'is a Great move!',
+  },
+  Best: {
+    bg: '#81b64c',
+    ring: '#bef264',
+    squareTint: 'rgba(129, 182, 76, 0.36)',
+    headline: 'is Best',
+  },
+  Excellent: {
+    bg: '#96bc4b',
+    ring: '#d9f99d',
+    squareTint: 'rgba(150, 188, 75, 0.32)',
+    headline: 'is Excellent',
+  },
+  Good: {
+    bg: '#95af8a',
+    ring: '#bbf7d0',
+    squareTint: 'rgba(149, 175, 138, 0.28)',
+    headline: 'is Good',
+  },
+  Book: {
+    bg: '#a88865',
+    ring: '#fcd34d',
+    squareTint: 'rgba(168, 136, 101, 0.34)',
+    headline: 'is a Book move',
+  },
+  Inaccuracy: {
+    bg: '#f0c15c',
+    ring: '#fde68a',
+    squareTint: 'rgba(240, 193, 92, 0.38)',
+    headline: 'is an Inaccuracy',
+  },
+  Mistake: {
+    bg: '#e6912c',
+    ring: '#fdba74',
+    squareTint: 'rgba(230, 145, 44, 0.4)',
+    headline: 'is a Mistake',
+  },
+  Miss: {
+    bg: '#ee6b5e',
+    ring: '#fda4af',
+    squareTint: 'rgba(238, 107, 94, 0.42)',
+    headline: 'is a Missed Win',
+  },
+  Blunder: {
+    bg: '#ca3431',
+    ring: '#fca5a5',
+    squareTint: 'rgba(202, 52, 49, 0.45)',
+    headline: 'is a Blunder',
+  },
+};

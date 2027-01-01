@@ -303,9 +303,11 @@ export const CheatingDetectorTab: React.FC<{
   const [muted, setMuted] = useState<boolean>(false);
 
   useEffect(() => {
-    if (externalPgn && externalPgn.trim()) {
+    if (!externalPgn || !externalPgn.trim()) return;
+    const timer = window.setTimeout(() => {
       setPgnText(externalPgn);
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [externalPgn]);
 
   const loadSample = async (

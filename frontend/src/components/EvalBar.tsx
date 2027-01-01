@@ -1,20 +1,12 @@
 import React from 'react';
 import type { WdlWhite } from '../types';
+import { formatEvalLabel } from '../utils/chessHelpers';
 
 interface EvalBarProps {
   cpWhite: number;
   mateWhite: number | null;
   wdlWhite: WdlWhite;
   orientation?: 'white' | 'black';
-}
-
-export function formatEvalLabel(cpWhite: number, mateWhite: number | null): string {
-  if (mateWhite !== null && mateWhite !== undefined) {
-    return mateWhite > 0 ? `M${mateWhite}` : `-M${Math.abs(mateWhite)}`;
-  }
-  const pawns = cpWhite / 100;
-  if (Math.abs(pawns) < 0.05) return '0.0';
-  return pawns > 0 ? `+${pawns.toFixed(1)}` : pawns.toFixed(1);
 }
 
 export const EvalBar: React.FC<EvalBarProps> = ({
